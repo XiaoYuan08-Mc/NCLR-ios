@@ -1,5 +1,7 @@
 # NCLR
 
+> **本仓库当前用于构建「繁花梦」iOS 启动器**：Bundle ID `cn.mcfhm.launcher`，显示名「繁花梦」，只支持 Microsoft 正版登录，只提供 Minecraft 26.3，启动后自动进入繁花梦服务器（`api.mcfhm.cn` 下发的 `auto` 线路）。首启强制阅读用户协议，主屏图标与 Win 版共用同一张金苹果。定制说明见 [`docs/win-parity-audit.md`](docs/win-parity-audit.md)。
+
 NCLR 是一个面向 iOS 的独立 Minecraft 启动器，以开源项目 Horizon 的 Rust 与 wgpu 客户端实现作为游戏引擎基础。NCLR 项目负责启动器界面、iOS 平台集成、账号与版本管理、资源导出与设备端组装、触控布局以及相关兼容修复。
 
 项目作者为 **ZRXMAXLNX** 与 **可心**。
@@ -120,7 +122,7 @@ rustup target add aarch64-apple-ios wasm32-unknown-unknown
 HORIZON_DIR="$PWD/.local/horizon" bash scripts/prepare-horizon.sh
 ```
 
-生成新版启动器时，请使用完整引擎构建脚本。它固定使用 `ios/main_l1.m`，包含游戏大厅、版本库和主题设置。
+生成新版启动器时，请使用完整引擎构建脚本。它固定使用 `ios/main_l1.m`，包含繁花梦服务器首页、个人主页、更新日志与固定的 Minecraft 26.3 资源。
 
 ```bash
 RESOURCE_DIR="" \

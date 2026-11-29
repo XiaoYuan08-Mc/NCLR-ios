@@ -31,7 +31,7 @@ jobs:
               APP_NAME=NCLR \
               MAIN_SOURCE="$PWD/ios/main_l1.m" \
               INFO_PLIST="$PWD/ios/Info-launcher.plist" \
-              BUNDLE_ID=dev.zrxmaxlnx.nclr \
+              BUNDLE_ID=cn.mcfhm.launcher \
               IPA_NAME=NCLR-L1.1-unsigned.ipa \
               ICON_DIR="$PWD/ios/icons" \
               RESOURCE_DIR="" SHIP_BUNDLE="" \

@@ -5,11 +5,11 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>NCLR</string>
+    <string>繁花梦</string>
     <key>CFBundleExecutable</key>
     <string>HorizonIOS</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.horizon.ios.dev</string>
+    <string>cn.mcfhm.launcher</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

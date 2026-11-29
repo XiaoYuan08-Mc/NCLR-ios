@@ -1,0 +1,19 @@
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index b20da24..baf9a1d 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -122,6 +122,14 @@ pub fn prepare_ios(resources: PathBuf, game_dir: PathBuf) -> Result<Startup, Str
+         .arg("--game-dir")
+         .arg(game_dir)
+         .arg("--no-pause");
++    // The iOS shell has no argv, so a launcher that wants to open straight into
++    // its server passes the address through this variable instead.
++    if let Ok(address) = std::env::var("HORIZON_QUICK_PLAY") {
++        let address = address.trim().to_owned();
++        if !address.is_empty() {
++            command.arg("--quickPlayMultiplayer").arg(address);
++        }
++    }
+     let launch =
+         LaunchArguments::for_command(&command).map_err(|error| error.to_string())?;
+     let options = game::Options::validate(launch.clone())

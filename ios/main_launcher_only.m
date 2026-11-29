@@ -2,7 +2,7 @@
 #import <Security/Security.h>
 
 
-static NSString *const kNCLRService = @"dev.zrxmaxlnx.nclr.launcher";
+static NSString *const kNCLRService = @"cn.mcfhm.launcher";
 static NSString *const kNCLRAccount = @"minecraft-access-token";
 static NSString *const kNCLRClientKey = @"NCLRMicrosoftClientID";
 static NSString *const kNCLRAccountNameKey = @"NCLRAccountName";

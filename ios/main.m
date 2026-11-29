@@ -17,7 +17,7 @@ extern const char *horizon_ios_auth_minecraft(const char *microsoft_token);
 extern const char *horizon_ios_forget_downloads(const char *jar_dir, const char *store_dir);
 extern int horizon_ios_run(const char *resources, const char *game_dir);
 
-static NSString *const kNCLRService = @"dev.zrxmaxlnx.nclr";
+static NSString *const kNCLRService = @"cn.mcfhm.launcher";
 static NSString *const kNCLRAccount = @"minecraft-access-token";
 static NSString *const kNCLRLaunchKey = @"NCLRLaunchEngine";
 static NSString *const kNCLRClientKey = @"NCLRMicrosoftClientID";

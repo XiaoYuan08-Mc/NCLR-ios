@@ -7,7 +7,6 @@
 #import <SceneKit/SceneKit.h>
 #import <objc/runtime.h>
 #import <Security/Security.h>
-#import <CommonCrypto/CommonDigest.h>
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <SafariServices/SafariServices.h>
 #import <QuartzCore/QuartzCore.h>
@@ -21,6 +20,10 @@
 #include <limits.h>
 #include <execinfo.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netdb.h>
+#include <errno.h>
 
 extern int horizon_ios_run(const char *resources, const char *game_dir);
 extern void horizon_ios_add_motion(double dx, double dy);
@@ -142,12 +145,14 @@ extern const char *horizon_ios_assemble_from_jar(const char *client_jar, const c
                                                  const char *store, const char *out);
 
 
-static NSString *const kNCLRService = @"dev.zrxmaxlnx.nclr.launcher";
+static NSString *const kNCLRService = @"cn.mcfhm.launcher";
 static NSString *const kNCLRAccount = @"minecraft-access-token";
+static NSString *const kNCLRRefreshAccount = @"microsoft-refresh-token";
 static NSString *const kNCLRClientKey = @"NCLRMicrosoftClientID";
 static NSString *const kNCLRDefaultClientID = @"da723f82-1e03-48ef-b3ae-313b2e4c34ca";
 static NSString *const kNCLRAccountNameKey = @"NCLRAccountName";
 static NSString *const kNCLRAccountUUIDKey = @"NCLRAccountUUID";
+static NSString *const kNCLRAuthClientKey = @"NCLRAuthClientID";
 
 static NSString *NCLRAvatarURLForName(NSString *name) {
     NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:
@@ -158,75 +163,7 @@ static NSString *NCLRAvatarURLForName(NSString *name) {
 
 static NSString *NCLRString(id value);
 static NSString *NCLRDocuments(void);
-
-/// Offline accounts live beside the game as one JSON file each in
-/// `Documents/account`. The launcher reads them on start so a profile can be
-/// dropped in without signing in. Java's `UUID.nameUUIDFromBytes` (MD5,
-/// version 3) over `OfflinePlayer:<name>` is the id the game expects.
-static NSString *NCLROfflineDirectory(void) {
-    return [NCLRDocuments() stringByAppendingPathComponent:@"account"];
-}
-
-static NSString *NCLROfflineUUID(NSString *name) {
-    NSString *seed = [@"OfflinePlayer:" stringByAppendingString:name];
-    unsigned char digest[CC_MD5_DIGEST_LENGTH];
-    CC_MD5(seed.UTF8String, (CC_LONG)strlen(seed.UTF8String), digest);
-    digest[6] = (unsigned char)((digest[6] & 0x0F) | 0x30);
-    digest[8] = (unsigned char)((digest[8] & 0x3F) | 0x80);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:32];
-    for (int index = 0; index < CC_MD5_DIGEST_LENGTH; index++) {
-        [hex appendFormat:@"%02x", digest[index]];
-    }
-    return hex;
-}
-
-static NSString *NCLROfflinePath(NSString *directory, id value) {
-    NSString *name = NCLRString(value);
-    if (name.length == 0) return nil;
-    BOOL absolute = [name hasPrefix:@"/"] || [name containsString:@":"];
-    NSString *path = absolute ? name : [directory stringByAppendingPathComponent:name];
-    return [NSFileManager.defaultManager fileExistsAtPath:path] ? path : nil;
-}
-
-static NSArray<NSDictionary *> *NCLROfflineProfiles(void) {
-    NSString *directory = NCLROfflineDirectory();
-    NSMutableArray<NSDictionary *> *profiles = [NSMutableArray array];
-    NSCharacterSet *hexSet = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
-    for (NSString *name in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil]
-                                sortedArrayUsingSelector:@selector(compare:)]) {
-        if (![name.pathExtension.lowercaseString isEqualToString:@"json"]) continue;
-        NSString *path = [directory stringByAppendingPathComponent:name];
-        NSData *data = [NSData dataWithContentsOfFile:path];
-        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if (![json isKindOfClass:NSDictionary.class]) continue;
-        NSString *player = [NCLRString(json[@"name"])
-            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        if (NCLRAvatarURLForName(player) == nil) continue;
-        NSString *uuid = [[NCLRString(json[@"uuid"]) stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
-        if (uuid.length != 32 || [uuid rangeOfCharacterFromSet:hexSet].location != NSNotFound) {
-            uuid = NCLROfflineUUID(player);
-        }
-        [profiles addObject:@{
-            @"name": player,
-            @"uuid": uuid,
-            @"file": name,
-            @"active": @([json[@"active"] boolValue]),
-            @"skin": NCLROfflinePath(directory, json[@"skin"]) ?: @"",
-            @"cape": NCLROfflinePath(directory, json[@"cape"]) ?: @"",
-            @"slim": @([json[@"slim"] boolValue]),
-        }];
-    }
-    return profiles;
-}
-
-/// The profile marked `"active": true`, else the first file by name.
-static NSDictionary *NCLRActiveOfflineProfile(void) {
-    NSArray<NSDictionary *> *profiles = NCLROfflineProfiles();
-    for (NSDictionary *profile in profiles) {
-        if ([profile[@"active"] boolValue]) return profile;
-    }
-    return profiles.firstObject;
-}
+static NSString *FHMURLQueryValue(NSString *value);
 
 @class NCLRRootController;
 typedef NS_ENUM(NSInteger, NCLRThemeMode) {
@@ -323,22 +260,22 @@ static UIColor *NCLRColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
 }
 
 static UIColor *NCLRSurface(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.075 green:0.095 blue:0.115 alpha:1]
+    return NCLRDarkMode ? [UIColor colorWithRed:0.090 green:0.102 blue:0.125 alpha:1]
                         : [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:1];
 }
 
 static UIColor *NCLRCanvas(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.045 green:0.065 blue:0.085 alpha:1]
+    return NCLRDarkMode ? [UIColor colorWithRed:0.055 green:0.063 blue:0.078 alpha:1]
                         : [UIColor colorWithRed:0.906 green:0.910 blue:0.929 alpha:1];
 }
 
 static UIColor *NCLRSunkenSurface(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.015 green:0.035 blue:0.055 alpha:1]
+    return NCLRDarkMode ? [UIColor colorWithRed:0.031 green:0.039 blue:0.051 alpha:1]
                         : [UIColor colorWithRed:0.875 green:0.886 blue:0.906 alpha:1];
 }
 
 static UIColor *NCLRRaisedSurface(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.105 green:0.135 blue:0.165 alpha:1]
+    return NCLRDarkMode ? [UIColor colorWithRed:0.114 green:0.133 blue:0.165 alpha:1]
                         : [UIColor colorWithRed:0.933 green:0.937 blue:0.953 alpha:1];
 }
 
@@ -348,8 +285,46 @@ static UIColor *NCLRBorder(void) {
 }
 
 static UIColor *NCLRAccent(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.30 green:0.85 blue:0.68 alpha:1]
-                        : [UIColor colorWithRed:0.05 green:0.39 blue:0.31 alpha:1];
+    return NCLRDarkMode ? [UIColor colorWithRed:0.369 green:0.416 blue:0.824 alpha:1]
+                        : [UIColor colorWithRed:0.294 green:0.337 blue:0.702 alpha:1];
+}
+
+/// 公告条底色与次级文字：深色取 Win 启动器的 #192235，浅色给一块淡靛蓝。
+static UIColor *FHMAnnouncementSurface(void) {
+    return NCLRDarkMode ? [UIColor colorWithRed:0.098 green:0.133 blue:0.208 alpha:1]
+                        : [UIColor colorWithRed:0.925 green:0.941 blue:0.996 alpha:1];
+}
+
+static UIColor *FHMSecondaryText(void) {
+    return NCLRDarkMode ? [UIColor colorWithRed:0.72 green:0.75 blue:0.80 alpha:1]
+                        : [UIColor colorWithRed:0.28 green:0.31 blue:0.42 alpha:1];
+}
+
+static UIColor *FHMAnnouncementAccent(NSString *level) {
+    NSString *value = [level.lowercaseString copy] ?: @"";
+    if ([value isEqualToString:@"urgent"]) {
+        return NCLRDarkMode ? [UIColor colorWithRed:1.0 green:0.52 blue:0.50 alpha:1]
+                            : [UIColor colorWithRed:0.72 green:0.14 blue:0.14 alpha:1];
+    }
+    if ([value isEqualToString:@"warning"]) {
+        return NCLRDarkMode ? [UIColor colorWithRed:1.0 green:0.70 blue:0.33 alpha:1]
+                            : [UIColor colorWithRed:0.72 green:0.42 blue:0.04 alpha:1];
+    }
+    return NCLRAccent();
+}
+
+static UIColor *FHMAnnouncementSurfaceForLevel(NSString *level) {
+    NSString *value = [level.lowercaseString copy] ?: @"";
+    if ([value isEqualToString:@"urgent"]) {
+        return NCLRDarkMode ? [UIColor colorWithRed:0.18 green:0.07 blue:0.08 alpha:1]
+                            : [UIColor colorWithRed:0.99 green:0.92 blue:0.92 alpha:1];
+    }
+    if ([value isEqualToString:@"warning"]) {
+        return NCLRDarkMode ? [UIColor colorWithRed:0.17 green:0.11 blue:0.05 alpha:1]
+                            : [UIColor colorWithRed:0.99 green:0.95 blue:0.87 alpha:1];
+    }
+    return NCLRDarkMode ? [UIColor colorWithRed:0.098 green:0.133 blue:0.208 alpha:1]
+                        : [UIColor colorWithRed:0.925 green:0.941 blue:0.996 alpha:1];
 }
 
 static UIColor *NCLRSidebarSelectionColor(void) {
@@ -377,8 +352,9 @@ static BOOL NCLRTokenExpired(NSString *token) {
     NSData *data = [[NSData alloc] initWithBase64EncodedString:payload options:0];
     id claims = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     id expiry = [claims isKindOfClass:NSDictionary.class] ? claims[@"exp"] : nil;
+    // 与 Win 版 EnsureValidAsync 一样留 5 分钟余量，避免游戏刚起就过期。
     return [expiry isKindOfClass:NSNumber.class] &&
-        [expiry doubleValue] <= NSDate.date.timeIntervalSince1970 + 60;
+        [expiry doubleValue] <= NSDate.date.timeIntervalSince1970 + 300.0;
 }
 
 static NSString *NCLRString(id value) {
@@ -488,11 +464,11 @@ static void NCLRCreateDirectory(NSString *path) {
                                                     error:nil];
 }
 
-static NSString *NCLRKeychainRead(void) {
+static NSString *NCLRKeychainReadAccount(NSString *account) {
     NSDictionary *query = @{
         (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService : kNCLRService,
-        (__bridge id)kSecAttrAccount : kNCLRAccount,
+        (__bridge id)kSecAttrAccount : account,
         (__bridge id)kSecReturnData : @YES,
         (__bridge id)kSecMatchLimit : (__bridge id)kSecMatchLimitOne,
     };
@@ -505,11 +481,11 @@ static NSString *NCLRKeychainRead(void) {
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
-static void NCLRKeychainWrite(NSString *value) {
+static void NCLRKeychainWriteAccount(NSString *account, NSString *value) {
     NSDictionary *query = @{
         (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService : kNCLRService,
-        (__bridge id)kSecAttrAccount : kNCLRAccount,
+        (__bridge id)kSecAttrAccount : account,
     };
     if (value.length == 0) {
         SecItemDelete((__bridge CFDictionaryRef)query);
@@ -526,6 +502,14 @@ static void NCLRKeychainWrite(NSString *value) {
             (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
         SecItemAdd((__bridge CFDictionaryRef)add, NULL);
     }
+}
+
+static NSString *NCLRKeychainRead(void) {
+    return NCLRKeychainReadAccount(kNCLRAccount);
+}
+
+static void NCLRKeychainWrite(NSString *value) {
+    NCLRKeychainWriteAccount(kNCLRAccount, value);
 }
 
 #pragma mark - Models
@@ -2128,20 +2112,20 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
         }
         self.selectedVersion = NCLRString(json[@"selectedVersion"]) ?: @"";
     }
-    if (self.versions.count == 0) {
-        NCLRVersion *version = [[NCLRVersion alloc] init];
-        version.identifier = @"26.3";
-        version.name = @"Minecraft 26.3";
-        version.gameVersion = @"26.3";
-        version.loader = @"Vanilla";
-        version.installed = NO;
-        [self.versions addObject:version];
-        self.selectedVersion = version.identifier;
-        [self save];
-    }
-    if (self.selectedVersion.length == 0) {
-        self.selectedVersion = self.versions.firstObject.identifier;
-    }
+    // 繁花梦 iOS 端只使用 Minecraft 26.3：忽略旧配置里的其它版本，
+    // 避免版本列表和资源目录出现两套互不相干的数据。
+    [self.versions removeAllObjects];
+    NCLRVersion *fixed = [[NCLRVersion alloc] init];
+    fixed.identifier = @"26.3";
+    fixed.name = @"Minecraft 26.3";
+    fixed.gameVersion = @"26.3";
+    fixed.loader = @"Vanilla";
+    fixed.installed = [[NSFileManager defaultManager] fileExistsAtPath:
+        [[NCLRDocuments() stringByAppendingPathComponent:@"horizon-client/26.3"]
+            stringByAppendingPathComponent:@"horizon-resources.json"]];
+    [self.versions addObject:fixed];
+    self.selectedVersion = fixed.identifier;
+    [self save];
     [self migrateLegacyMods];
     [self reloadMods];
 }
@@ -2175,32 +2159,13 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 }
 
 - (NCLRVersion *)addVersionNamed:(NSString *)name game:(NSString *)game loader:(NSString *)loader {
-    NSString *base = name.length > 0 ? name : game;
-    NSString *identifier = [[base lowercaseString]
-        stringByReplacingOccurrencesOfString:@" " withString:@"-"];
-    identifier = [[identifier componentsSeparatedByCharactersInSet:
-        [[NSCharacterSet alphanumericCharacterSet] invertedSet]] componentsJoinedByString:@"-"];
-    if (identifier.length == 0) {
-        identifier = [NSString stringWithFormat:@"version-%lu", (unsigned long)self.versions.count + 1];
-    }
-    NCLRVersion *version = [[NCLRVersion alloc] init];
-    version.identifier = identifier;
-    version.name = name.length > 0 ? name : [NSString stringWithFormat:@"Minecraft %@", game];
-    version.gameVersion = game.length > 0 ? game : @"26.3";
-    version.loader = loader.length > 0 ? loader : @"Vanilla";
-    version.installed = NO;
-    [self.versions addObject:version];
-    NCLRCreateDirectory([[self versionsDirectory] stringByAppendingPathComponent:identifier]);
-    [self save];
-    return version;
+    // 繁花梦只允许 26.3，一处固定版本，避免再创建其它配置。
+    (void)name; (void)game; (void)loader;
+    return self.versions.firstObject;
 }
 
 - (void)deleteVersion:(NCLRVersion *)version {
-    [self.versions removeObject:version];
-    if ([self.selectedVersion isEqualToString:version.identifier]) {
-        self.selectedVersion = self.versions.firstObject.identifier ?: @"";
-    }
-    [self save];
+    (void)version;
 }
 
 - (void)migrateLegacyMods {
@@ -2330,9 +2295,8 @@ static NSDictionary *NCLRActiveTexture(NSDictionary *profile, NSString *key) {
 #pragma mark - Skin library
 
 // Skins the player imported, beside the game in `Documents/skins`, with the
-// chosen one in `index.json`. A premium account uploads the file to Microsoft
-// when it is applied; an offline account only records it in its own JSON, so
-// the engine reads it through HORIZON_OFFLINE_SKIN at launch.
+// chosen one in `index.json`. Applying one requires a Microsoft account and
+// uploads it to Microsoft; the engine also reads the cached texture at launch.
 static NSString *NCLRSkinsDirectory(void) {
     NSString *directory = [NCLRDocuments() stringByAppendingPathComponent:@"skins"];
     [[NSFileManager defaultManager] createDirectoryAtPath:directory
@@ -2432,21 +2396,6 @@ static BOOL NCLRUpdateSkinVariant(NSString *identifier, BOOL slim) {
     return NO;
 }
 
-static BOOL NCLRApplySkinToOfflineProfile(NSDictionary *skin) {
-    NSDictionary *profile = NCLRActiveOfflineProfile();
-    NSString *file = NCLRString(profile[@"file"]);
-    if (file.length == 0) return NO;
-    NSString *path = [NCLROfflineDirectory() stringByAppendingPathComponent:file];
-    NSData *data = [NSData dataWithContentsOfFile:path];
-    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    NSMutableDictionary *account = [json isKindOfClass:NSDictionary.class]
-        ? [json mutableCopy] : [NSMutableDictionary dictionary];
-    account[@"skin"] = NCLRSkinPath(skin) ?: @"";
-    account[@"slim"] = @(NCLRSkinIsSlim(skin));
-    NSData *out = [NSJSONSerialization dataWithJSONObject:account options:0 error:nil];
-    return out && [out writeToFile:path atomically:YES];
-}
-
 static void NCLRCacheSkinForPremium(NSString *uuid, NSDictionary *skin) {
     if (uuid.length != 32) return;
     NSString *source = NCLRSkinPath(skin);
@@ -2512,15 +2461,18 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
 - (void)logout;
 - (void)fetchProfileWithToken:(NSString *)token completion:(NCLRAuthCompletion)completion;
 - (void)refreshAppearance:(void (^)(NSDictionary *profile))completion;
+- (void)ensureValidTokenWithCompletion:(void (^)(NSString *token, NSString *error))completion;
+- (void)setCape:(NSString *)capeId completion:(void (^)(NSString *error))completion;
 - (void)uploadSkinData:(NSData *)png
                variant:(NSString *)variant
             completion:(void (^)(NSString *error))completion;
 @property (nonatomic, copy) NSString *token;
+@property (nonatomic, copy) NSString *refreshToken;
+@property (nonatomic, copy) NSString *pendingRefreshToken;
+@property (nonatomic, copy) NSString *clientId;
 @property (nonatomic, copy) NSString *name;
-@property (nonatomic, assign) BOOL developerPremium;
 @property (nonatomic, copy) NSString *avatarURL;
 @property (nonatomic, copy) NSString *uuid;
-@property (nonatomic, copy) NSDictionary *offlineProfile;
 @property (nonatomic, strong) ASWebAuthenticationSession *session;
 @property (nonatomic, weak) UIViewController *presenter;
 @property (nonatomic, strong) SFSafariViewController *authSafari;
@@ -2545,38 +2497,32 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
     self = [super init];
     if (self) {
         _token = NCLRKeychainRead();
+        _refreshToken = NCLRKeychainReadAccount(kNCLRRefreshAccount);
+        _clientId = [[NSUserDefaults standardUserDefaults] stringForKey:kNCLRAuthClientKey];
         _name = [[NSUserDefaults standardUserDefaults] stringForKey:kNCLRAccountNameKey];
         if (_token.length > 0) {
             _uuid = [[NSUserDefaults standardUserDefaults] stringForKey:kNCLRAccountUUIDKey];
             _avatarURL = NCLRAvatarURLForName(_name);
+        } else {
+            // 繁花梦启动器只接受 Microsoft 正版账号，不再读取或保留离线档案。
+            _name = nil;
+            _uuid = nil;
+            _avatarURL = nil;
         }
-        NSString *accountDirectory = NCLROfflineDirectory();
-        [[NSFileManager defaultManager] createDirectoryAtPath:accountDirectory
-                                  withIntermediateDirectories:YES
-                                                   attributes:nil
-                                                        error:nil];
-        NSString *readme = [accountDirectory stringByAppendingPathComponent:@"README.txt"];
-        [NSFileManager.defaultManager removeItemAtPath:readme error:nil];
-        if (_token.length == 0) {
-            NSDictionary *profile = NCLRActiveOfflineProfile();
-            if (profile) {
-                _offlineProfile = profile;
-                _name = profile[@"name"];
-                _uuid = profile[@"uuid"];
-            }
-        }
-        _developerPremium = NO;
     }
     return self;
 }
 
 - (void)logout {
     self.token = nil;
+    self.refreshToken = nil;
+    self.pendingRefreshToken = nil;
     self.name = nil;
     self.uuid = nil;
     self.avatarURL = nil;
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:kNCLRAccountUUIDKey];
     NCLRKeychainWrite(nil);
+    NCLRKeychainWriteAccount(kNCLRRefreshAccount, nil);
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:kNCLRAccountNameKey];
     [NSFileManager.defaultManager removeItemAtPath:
         [NCLRDocuments() stringByAppendingPathComponent:@".nclr-appearance.json"] error:nil];
@@ -2656,6 +2602,7 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
         return;
     }
     self.presenter = presenter;
+    self.clientId = clientId;
     [self reportProgress:0.08 status:@"正在打开 Microsoft 登录页…"];
     unsigned char random[48];
     arc4random_buf(random, sizeof(random));
@@ -2724,6 +2671,8 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
                     });
                     return;
                 }
+                NSString *refresh = NCLRString(json[@"refresh_token"]);
+                if (refresh.length > 0) weakSelf.pendingRefreshToken = refresh;
                 [weakSelf exchangeMicrosoftToken:access completion:completion];
             }];
         }];
@@ -2742,6 +2691,7 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
         completion(nil, nil, @"请先配置 Azure Client ID");
         return;
     }
+    self.clientId = clientId;
     __weak typeof(self) weakSelf = self;
     NSString *body = [NSString stringWithFormat:
         @"client_id=%@&scope=%@",
@@ -2818,6 +2768,8 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
         }
         NSString *accessToken = NCLRString(json[@"access_token"]);
         if (accessToken.length > 0) {
+            NSString *refresh = NCLRString(json[@"refresh_token"]);
+            if (refresh.length > 0) weakSelf.pendingRefreshToken = refresh;
             [weakSelf exchangeMicrosoftToken:accessToken completion:completion];
             return;
         }
@@ -2921,6 +2873,142 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
     }] resume];
 }
 
+- (void)ensureValidTokenWithCompletion:(void (^)(NSString *token, NSString *error))completion {
+    if (completion == nil) return;
+    NSString *token = self.token;
+    if (token.length > 0 && !NCLRTokenExpired(token)) {
+        completion(token, nil);
+        return;
+    }
+    if (self.refreshToken.length == 0) {
+        completion(nil, @"正版登录已过期，请到个人主页重新登录");
+        return;
+    }
+    // 和 Win 版 EnsureValidAsync 一样，用 refresh_token 重新走微软 → Xbox → Minecraft。
+    NSString *clientId = self.clientId.length > 0 ? self.clientId : kNCLRDefaultClientID;
+    NSString *body = [NSString stringWithFormat:
+        @"client_id=%@&grant_type=refresh_token&refresh_token=%@&scope=%@",
+        FHMURLQueryValue(clientId), FHMURLQueryValue(self.refreshToken),
+        @"offline_access%20XboxLive.signin"];
+    __weak typeof(self) weakSelf = self;
+    [self postForm:@"https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
+             body:body
+       completion:^(NSDictionary *json, NSString *error) {
+        NCLRAuth *auth = weakSelf;
+        if (auth == nil) return;
+        NSString *access = NCLRString(json[@"access_token"]);
+        if (error.length > 0 || access.length == 0) {
+            NSString *code = NCLRString(json[@"error"]);
+            BOOL dead = [code isEqualToString:@"invalid_grant"] ||
+                [code isEqualToString:@"invalid_client"] ||
+                [code isEqualToString:@"interaction_required"] ||
+                [code isEqualToString:@"consent_required"];
+            if (dead) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [auth logout];
+                    [[NSNotificationCenter defaultCenter]
+                        postNotificationName:NCLRAvatarUpdatedNotification object:auth];
+                    completion(nil, @"正版登录已过期，请到个人主页重新登录");
+                });
+                return;
+            }
+            NSString *message = error.length > 0
+                ? [NSString stringWithFormat:@"无法续期正版登录：%@", error]
+                : (NCLRString(json[@"error_description"]) ?: @"无法续期正版登录，请检查网络或代理");
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, message); });
+            return;
+        }
+        NSString *nextRefresh = NCLRString(json[@"refresh_token"]);
+        auth.pendingRefreshToken = nextRefresh.length > 0 ? nextRefresh : auth.refreshToken;
+        [auth exchangeMicrosoftToken:access completion:^(NSString *newToken, NSString *name, NSString *profileError) {
+            if (profileError.length > 0 || newToken.length == 0) {
+                completion(nil, profileError ?: @"无法读取 Minecraft 正版档案");
+                return;
+            }
+            completion(newToken, nil);
+        }];
+    }];
+}
+
+/// 与 Win 版 SetCapeAsync 同口径：capeId 为空表示隐藏披风。
+- (void)setCape:(NSString *)capeId completion:(void (^)(NSString *error))completion {
+    if (self.token.length == 0) {
+        completion(@"请先登录 Microsoft 正版账号");
+        return;
+    }
+    NSString *target = [capeId stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    if (NCLRTokenExpired(self.token)) {
+        __weak typeof(self) weakSelf = self;
+        [self ensureValidTokenWithCompletion:^(NSString *token, NSString *error) {
+            NCLRAuth *auth = weakSelf;
+            if (auth == nil) return;
+            if (error.length > 0 || token.length == 0 || NCLRTokenExpired(token)) {
+                completion(error.length > 0 ? error : @"正版登录已过期，请重新登录");
+                return;
+            }
+            [auth setCape:capeId completion:completion];
+        }];
+        return;
+    }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:@"https://api.minecraftservices.com/minecraft/profile/capes/active"]];
+    request.HTTPMethod = target.length > 0 ? @"PUT" : @"DELETE";
+    request.timeoutInterval = 20.0;
+    [request setValue:[@"Bearer " stringByAppendingString:self.token]
+   forHTTPHeaderField:@"Authorization"];
+    if (target.length > 0) {
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"capeId" : target}
+                                                          options:0 error:nil];
+    }
+    [[NSURLSession.sharedSession dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        NSDictionary *json = data.length
+            ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                completion(error.localizedDescription ?: @"无法连接 Minecraft 披风服务");
+                return;
+            }
+            if (status >= 200 && status < 300) {
+                // 和 Win 版一样只合并 capes，保留已缓存的 skins，避免切换披风把皮肤档案冲掉。
+                NSMutableDictionary *appearance =
+                    [NCLRReadAppearance(self.uuid) mutableCopy] ?: [NSMutableDictionary dictionary];
+                NSDictionary *reply = [json isKindOfClass:NSDictionary.class] ? json : nil;
+                NSString *responseID = NCLRString(reply[@"id"]);
+                appearance[@"id"] = self.uuid.length > 0 ? self.uuid : (responseID ?: @"");
+                if (![appearance[@"skins"] isKindOfClass:NSArray.class]) {
+                    appearance[@"skins"] = @[];
+                }
+                if ([json isKindOfClass:NSDictionary.class] &&
+                    [json[@"capes"] isKindOfClass:NSArray.class]) {
+                    appearance[@"capes"] = json[@"capes"];
+                } else {
+                    // 服务端只回 204 时本地也要翻转选中状态，界面才不会残留旧披风。
+                    NSMutableArray *capes = [NSMutableArray array];
+                    for (id entry in appearance[@"capes"]) {
+                        if (![entry isKindOfClass:NSDictionary.class]) continue;
+                        NSMutableDictionary *cape = [entry mutableCopy];
+                        BOOL active = [NCLRString(cape[@"id"]) isEqualToString:target];
+                        cape[@"state"] = active ? @"ACTIVE" : @"INACTIVE";
+                        [capes addObject:cape];
+                    }
+                    appearance[@"capes"] = capes;
+                }
+                NCLRSaveAppearance(appearance);
+                completion(nil);
+                return;
+            }
+            NSString *message = [json isKindOfClass:NSDictionary.class]
+                ? (NCLRString(json[@"errorMessage"]) ?: NCLRString(json[@"path"])) : nil;
+            completion(message.length > 0 ? message
+                : [NSString stringWithFormat:@"切换披风失败（HTTP %ld）", (long)status]);
+        });
+    }] resume];
+}
+
 - (void)uploadSkinData:(NSData *)png
                variant:(NSString *)variant
             completion:(void (^)(NSString *))completion {
@@ -2930,6 +3018,19 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
     }
     if (self.token.length == 0) {
         completion(@"请先登录 Microsoft 正版账号");
+        return;
+    }
+    if (NCLRTokenExpired(self.token)) {
+        __weak typeof(self) weakSelf = self;
+        [self ensureValidTokenWithCompletion:^(NSString *token, NSString *error) {
+            NCLRAuth *auth = weakSelf;
+            if (auth == nil) return;
+            if (error.length > 0 || token.length == 0 || NCLRTokenExpired(token)) {
+                completion(error.length > 0 ? error : @"正版登录已过期，请重新登录");
+                return;
+            }
+            [auth uploadSkinData:png variant:variant completion:completion];
+        }];
         return;
     }
     NSString *boundary = [NSString stringWithFormat:@"NCLR-%@", NSUUID.UUID.UUIDString];
@@ -2993,6 +3094,15 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
                 NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
                 [defaults setObject:name forKey:kNCLRAccountNameKey];
                 [defaults setObject:uuid forKey:kNCLRAccountUUIDKey];
+                // 有新的 refresh_token 才更新，普通头像/资料刷新不能把续期凭据冲掉。
+                if (auth.pendingRefreshToken.length > 0) {
+                    auth.refreshToken = auth.pendingRefreshToken;
+                    auth.pendingRefreshToken = nil;
+                    NCLRKeychainWriteAccount(kNCLRRefreshAccount, auth.refreshToken);
+                }
+                if (auth.clientId.length > 0) {
+                    [defaults setObject:auth.clientId forKey:kNCLRAuthClientKey];
+                }
                 [[NSNotificationCenter defaultCenter] postNotificationName:NCLRAvatarUpdatedNotification object:auth];
                 [weakSelf.authSafari dismissViewControllerAnimated:YES completion:nil];
                 weakSelf.authSafari = nil;
@@ -3001,6 +3111,780 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
             });
         }] resume];
 }
+@end
+
+#pragma mark - 繁花梦 API
+
+static NSString *FHMString(id value) {
+    return [value isKindOfClass:NSString.class] ? value : nil;
+}
+
+static NSString *FHMTrimmed(NSString *value) {
+    return [value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+/// Win 版 LauncherHandshake.Trim：错误正文最多带 120 个字符。
+static NSString *FHMTrimText(NSString *text) {
+    NSString *trimmed = FHMTrimmed(text ?: @"");
+    if (trimmed.length <= 120) return trimmed;
+    return [[trimmed substringToIndex:120] stringByAppendingString:@"…"];
+}
+
+/// 服务端可能给 "06:00"，也可能给当天 tick（0–24000），统一成 24 小时制。
+static NSString *FHMClockText(id value) {
+    if ([value isKindOfClass:NSNumber.class]) {
+        double ticks = [value doubleValue];
+        NSInteger minute = (NSInteger)floor(ticks / 24000.0 * 1440.0) % 1440;
+        if (minute < 0) minute += 1440;
+        return [NSString stringWithFormat:@"%02ld:%02ld", (long)(minute / 60), (long)(minute % 60)];
+    }
+    if ([value isKindOfClass:NSString.class]) return value;
+    return nil;
+}
+
+/// Win 版 FormatShort 的时长口径：X时Y分 / Y分。
+static NSString *FHMShortPlaytime(long long seconds) {
+    if (seconds <= 0) return nil;
+    long long hours = seconds / 3600;
+    long long minutes = (seconds % 3600) / 60;
+    if (hours <= 0) return [NSString stringWithFormat:@"%lld分", MAX(1LL, minutes)];
+    if (minutes == 0) return [NSString stringWithFormat:@"%lld时", hours];
+    return [NSString stringWithFormat:@"%lld时%lld分", hours, minutes];
+}
+
+/// 个人主页 ShortDuration 的时长口径：X 小时 Y 分 / X 小时 / Y 分钟。
+static NSString *FHMProfileDuration(long long seconds) {
+    if (seconds <= 0) return @"0 分钟";
+    if (seconds < 3600) return [NSString stringWithFormat:@"%lld 分钟", MAX(1LL, seconds / 60)];
+    long long hours = seconds / 3600;
+    long long minutes = (seconds % 3600) / 60;
+    return minutes > 0 ? [NSString stringWithFormat:@"%lld 小时 %lld 分", hours, minutes]
+                       : [NSString stringWithFormat:@"%lld 小时", hours];
+}
+
+/// 个人主页总计时长：数字 30pt，单位 12.5pt，和 Win 版 PtBig 的混排一致。
+static NSAttributedString *FHMAttributedPlaytime(long long seconds) {
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
+    UIFont *numberFont = [UIFont systemFontOfSize:30.0 weight:UIFontWeightSemibold];
+    UIFont *unitFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    NSDictionary *numberAttrs = @{NSFontAttributeName : numberFont,
+                                  NSForegroundColorAttributeName : NCLRColor(1.0, 1.0, 1.0, 1.0)};
+    NSDictionary *unitAttrs = @{NSFontAttributeName : unitFont,
+                                NSForegroundColorAttributeName : NCLRColor(0.58, 0.58, 0.58, 1.0)};
+    long long hours = seconds / 3600;
+    long long minutes = (seconds % 3600) / 60;
+    if (hours > 0) {
+        [text appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%lld", hours] attributes:numberAttrs]];
+        [text appendAttributedString:[[NSAttributedString alloc]
+            initWithString:@" 小时 " attributes:unitAttrs]];
+    }
+    [text appendAttributedString:[[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"%lld", minutes] attributes:numberAttrs]];
+    [text appendAttributedString:[[NSAttributedString alloc]
+        initWithString:@" 分钟" attributes:unitAttrs]];
+    return text;
+}
+
+static NSAttributedString *FHMLoadingPlaytime(void) {
+    UIFont *numberFont = [UIFont systemFontOfSize:30.0 weight:UIFontWeightSemibold];
+    UIFont *unitFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    NSDictionary *attrs = @{NSFontAttributeName : numberFont,
+                            NSForegroundColorAttributeName : NCLRColor(0.58, 0.58, 0.58, 1.0)};
+    NSDictionary *unitAttrs = @{NSFontAttributeName : unitFont,
+                                NSForegroundColorAttributeName : NCLRColor(0.58, 0.58, 0.58, 1.0)};
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+        initWithString:@"—" attributes:attrs];
+    [text appendAttributedString:[[NSAttributedString alloc]
+        initWithString:@" 读取中" attributes:unitAttrs]];
+    return text;
+}
+
+static NSAttributedString *FHMPlaytimeStatusText(NSString *status) {
+    UIFont *numberFont = [UIFont systemFontOfSize:30.0 weight:UIFontWeightSemibold];
+    UIFont *unitFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    NSDictionary *attrs = @{NSFontAttributeName : numberFont,
+                            NSForegroundColorAttributeName : NCLRColor(0.58, 0.58, 0.58, 1.0)};
+    NSDictionary *unitAttrs = @{NSFontAttributeName : unitFont,
+                                NSForegroundColorAttributeName : NCLRColor(0.58, 0.58, 0.58, 1.0)};
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+        initWithString:@"—" attributes:attrs];
+    [text appendAttributedString:[[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@" %@", status ?: @""] attributes:unitAttrs]];
+    return text;
+}
+
+static NSString *const FHMIPv6Endpoint = @"mc6.mcfhm.cn:25565";
+static NSString *const FHMIPv4Endpoint = @"frp-oak.com:26122";
+
+static NSString *FHMURLQueryValue(NSString *value) {
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    NSString *text = value ?: @"";
+    return [text stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
+}
+
+/// Win 启动器的自动选路：IPv6 直连优先，连不上退回 frp。
+static BOOL FHMIsAutoAddress(NSString *address) {
+    NSString *value = FHMTrimmed(address ?: @"").lowercaseString;
+    return value.length == 0 || [value isEqualToString:@"auto"] ||
+        [value isEqualToString:@"mcfhm.cn"] || [value isEqualToString:@"mcfhm.cn:25565"];
+}
+
+/// TCP 握手耗时，失败返回 -1；和 Win 端 EndpointSelector 的探测方式一致。
+static NSInteger FHMTCPProbe(NSString *host, uint16_t port, int family) {
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = family;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    NSString *service = [NSString stringWithFormat:@"%d", (int)port];
+    struct addrinfo *addresses = NULL;
+    if (getaddrinfo(host.UTF8String, service.UTF8String, &hints, &addresses) != 0) return -1;
+    NSInteger best = -1;
+    for (struct addrinfo *entry = addresses; entry != NULL; entry = entry->ai_next) {
+        int handle = socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
+        if (handle < 0) continue;
+        fcntl(handle, F_SETFL, O_NONBLOCK);
+        CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+        BOOL connected = NO;
+        int result = connect(handle, entry->ai_addr, entry->ai_addrlen);
+        if (result == 0) {
+            connected = YES;
+        } else if (errno == EINPROGRESS) {
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(handle, &writable);
+            struct timeval timeout;
+            timeout.tv_sec = 2;
+            timeout.tv_usec = 500000;
+            if (select(handle + 1, NULL, &writable, NULL, &timeout) > 0) {
+                int soError = 0;
+                socklen_t soLength = sizeof(soError);
+                if (getsockopt(handle, SOL_SOCKET, SO_ERROR, &soError, &soLength) == 0 && soError == 0) {
+                    connected = YES;
+                }
+            }
+        }
+        if (connected) {
+            NSInteger elapsed = (NSInteger)((CFAbsoluteTimeGetCurrent() - started) * 1000.0);
+            if (best < 0 || elapsed < best) best = elapsed;
+        }
+        close(handle);
+        if (connected) break;
+    }
+    freeaddrinfo(addresses);
+    return best;
+}
+
+/// 服务端下发的配置、状态与进服票据。接口地址与 Win 启动器一致：
+/// api.mcfhm.cn/api/config、/api/status，进服前走 /session 换票再提交 /handshake。
+@interface FHMApi : NSObject <NSURLSessionTaskDelegate>
+@property (nonatomic, copy) NSString *baseURLString;
+@property (nonatomic, strong) NSDictionary *config;
+@property (nonatomic, strong) NSDictionary *status;
+@property (nonatomic, strong) NSArray *worldsFallback;
+@property (nonatomic) NSInteger statusRoundTripMs;
+@property (nonatomic, strong) NSDate *configLoadedAt;
+@property (nonatomic, strong) NSDate *configRefreshAt;
+@property (nonatomic, strong) NSDate *statusLoadedAt;
+@property (nonatomic, strong) NSURLSession *session;
++ (instancetype)shared;
+- (NSDictionary *)announcement;
+- (NSDictionary *)banNotice;
+- (NSString *)serverTitle;
+- (NSString *)configuredServerAddress;
+- (BOOL)serverAddressIsAuto;
+- (NSString *)serverAddressDisplay;
+- (NSString *)serverAddressText;
+- (NSString *)serverVersionText;
+- (NSDictionary *)statusAnnouncementInfo;
+- (NSString *)statusAnnouncementText;
+- (NSInteger)latencyMilliseconds;
+- (NSArray *)changelogReleases;
+- (void)refreshPlayerStatsWithName:(NSString *)name
+                        completion:(void (^)(NSDictionary *stats))completion;
+- (void)checkBanWithName:(NSString *)name
+                     uuid:(NSString *)uuid
+               completion:(void (^)(BOOL banned, NSDictionary *ban))completion;
+- (BOOL)serverOnline;
+- (NSInteger)playersOnlineNumber;
+- (NSInteger)playersMaxNumber;
+- (long long)playtimeSeconds;
+- (NSString *)playtimeText;
+- (NSString *)latencyText;
+- (NSArray *)worlds;
+@property (nonatomic, copy) NSString *endpointAddress;
+@property (nonatomic, strong) NSDate *endpointAt;
+@property (nonatomic) NSInteger endpointIpv6Ms;
+@property (nonatomic) NSInteger endpointIpv4Ms;
+- (void)refreshEndpoint;
+- (void)refreshEndpointWithCompletion:(void (^)(void))completion;
+- (NSString *)joinAddress;
+- (void)refreshConfig:(void (^)(BOOL ok))completion;
+- (BOOL)configRefreshDue;
+- (void)refreshStatus:(void (^)(BOOL ok))completion;
+- (void)postJSONDetailed:(NSString *)urlString
+                    body:(NSDictionary *)body
+              completion:(void (^)(id json, NSInteger status,
+                                   NSString *bodyText, NSString *error))completion;
+- (void)verifyJoinWithToken:(NSString *)token
+                 completion:(void (^)(NSString *error, NSDictionary *ban))completion;
+@end
+
+@implementation FHMApi
+
++ (instancetype)shared {
+    static FHMApi *api;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ api = [[FHMApi alloc] init]; });
+    return api;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _baseURLString = @"https://api.mcfhm.cn";
+        NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        configuration.timeoutIntervalForRequest = 12.0;
+        configuration.timeoutIntervalForResource = 20.0;
+        _session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:nil];
+        // 和 Win 版 endpoint-cache.json 一样，把上次选路结果留到下次冷启动，避免每次先等探测。
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSString *cached = [defaults stringForKey:@"FHMEndpointAddress"];
+        NSTimeInterval cachedAt = [defaults doubleForKey:@"FHMEndpointAt"];
+        if (cached.length > 0 && cachedAt > 0 &&
+            NSDate.date.timeIntervalSince1970 - cachedAt < 120.0) {
+            _endpointAddress = cached;
+            _endpointAt = [NSDate dateWithTimeIntervalSince1970:cachedAt];
+            _endpointIpv6Ms = [defaults integerForKey:@"FHMEndpointIpv6Ms"];
+            _endpointIpv4Ms = [defaults integerForKey:@"FHMEndpointIpv4Ms"];
+        }
+    }
+    return self;
+}
+
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    // 带正版令牌的请求不跟随跳转，免得令牌被转到别的域上。
+    completionHandler(nil);
+}
+
+- (NSDictionary *)dictionary:(id)value {
+    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+- (NSDictionary *)configDictionary {
+    return [self dictionary:self.config] ?: @{};
+}
+
+- (NSDictionary *)statusDictionary {
+    return [self dictionary:self.status] ?: @{};
+}
+
+- (NSDictionary *)announcement {
+    return [self dictionary:self.configDictionary[@"announcement"]];
+}
+
+- (NSDictionary *)banNotice {
+    return [self dictionary:self.configDictionary[@"banNotice"]];
+}
+
+- (NSString *)serverTitle {
+    NSString *name = FHMString(self.configDictionary[@"serverName"]);
+    return name.length > 0 ? name : @"繁花梦服务器";
+}
+
+- (NSString *)configuredServerAddress {
+    NSString *address = FHMString(self.configDictionary[@"serverAddress"]);
+    if (address.length == 0) address = FHMString(self.configDictionary[@"address"]);
+    return FHMTrimmed(address ?: @"");
+}
+
+- (BOOL)serverAddressIsAuto {
+    return FHMIsAutoAddress([self configuredServerAddress]);
+}
+
+- (NSString *)serverAddressDisplay {
+    if ([self serverAddressIsAuto]) return @"自动选路";
+    NSString *address = [self configuredServerAddress];
+    return address.length > 0 ? address : @"mcfhm.cn";
+}
+
+- (NSString *)serverAddressText {
+    NSString *address = [self configuredServerAddress];
+    if (FHMIsAutoAddress(address)) {
+        return self.endpointAddress.length > 0 ? self.endpointAddress : @"mcfhm.cn";
+    }
+    return address.length > 0 ? address : @"mcfhm.cn";
+}
+
+- (NSString *)serverVersionText {
+    NSString *version = FHMString([self statusDictionary][@"version"]);
+    if (version.length == 0) version = FHMString(self.configDictionary[@"gameVersion"]);
+    if (version.length == 0) version = @"26.3";
+    if ([version.lowercaseString hasPrefix:@"fhm"]) return version;
+    return [NSString stringWithFormat:@"FHM-Core %@", version];
+}
+
+- (BOOL)serverOnline {
+    id online = [self statusDictionary][@"online"];
+    return [online isKindOfClass:NSNumber.class] && [online boolValue];
+}
+
+- (NSInteger)playersOnlineNumber {
+    id players = [self statusDictionary][@"players"];
+    if (![players isKindOfClass:NSDictionary.class]) return 0;
+    id value = ((NSDictionary *)players)[@"online"];
+    return [value isKindOfClass:NSNumber.class] ? [value integerValue] : 0;
+}
+
+- (NSInteger)playersMaxNumber {
+    id players = [self statusDictionary][@"players"];
+    if (![players isKindOfClass:NSDictionary.class]) return 0;
+    id value = ((NSDictionary *)players)[@"max"];
+    return [value isKindOfClass:NSNumber.class] ? [value integerValue] : 0;
+}
+
+- (long long)playtimeSeconds {
+    id playtime = [self statusDictionary][@"playtime"];
+    if (![playtime isKindOfClass:NSDictionary.class]) return 0;
+    id value = ((NSDictionary *)playtime)[@"totalSeconds"];
+    return [value isKindOfClass:NSNumber.class] ? [value longLongValue] : 0;
+}
+
+- (NSString *)playtimeText {
+    return FHMShortPlaytime(self.playtimeSeconds);
+}
+
+- (NSInteger)latencyMilliseconds {
+    id value = [self statusDictionary][@"latencyMs"];
+    if ([value isKindOfClass:NSNumber.class]) return [value integerValue];
+    // 服务端未上报时用本次 /api/status 往返时延兜底，和 Win 版一致。
+    return self.statusRoundTripMs > 0 ? self.statusRoundTripMs : -1;
+}
+
+- (NSString *)latencyText {
+    NSInteger value = [self latencyMilliseconds];
+    return value >= 0 ? [NSString stringWithFormat:@"%ld ms", (long)value] : nil;
+}
+
+- (NSArray *)changelogReleases {
+    id value = [self configDictionary][@"changelog"];
+    return [value isKindOfClass:NSArray.class] ? value : @[];
+}
+
+- (void)refreshPlayerStatsWithName:(NSString *)name
+                        completion:(void (^)(NSDictionary *stats))completion {
+    NSString *trimmed = FHMTrimmed(name ?: @"");
+    if (trimmed.length == 0) {
+        if (completion) completion(nil);
+        return;
+    }
+    NSString *encoded = FHMURLQueryValue(trimmed);
+    NSString *url = [self.baseURLString stringByAppendingFormat:@"/api/player?name=%@", encoded];
+    [self getJSON:url completion:^(id json, NSInteger status, NSString *error) {
+        BOOL ok = error == nil && [json isKindOfClass:NSDictionary.class];
+        if (ok) {
+            NSDictionary *reply = json;
+            id flag = reply[@"ok"];
+            BOOL success = [flag isKindOfClass:NSNumber.class] ? [flag boolValue] : (reply[@"name"] != nil);
+            ok = success;
+        }
+        if (completion) completion(ok ? json : nil);
+    }];
+}
+
+- (void)checkBanWithName:(NSString *)name
+                     uuid:(NSString *)uuid
+               completion:(void (^)(BOOL banned, NSDictionary *ban))completion {
+    NSString *player = FHMTrimmed(name ?: @"");
+    NSString *identifier = FHMTrimmed(uuid ?: @"");
+    if (player.length == 0 && identifier.length == 0) {
+        if (completion) completion(NO, nil);
+        return;
+    }
+    NSString *encodedName = FHMURLQueryValue(player);
+    NSString *encodedUuid = FHMURLQueryValue(identifier);
+    NSString *url = [self.baseURLString stringByAppendingFormat:
+        @"/api/ban?name=%@&uuid=%@", encodedName, encodedUuid];
+    [self getJSON:url completion:^(id json, NSInteger status, NSString *error) {
+        // 查不到封禁状态时不阻断启动，交给进服握手兜底，和 Win 版一样。
+        if (error != nil || ![json isKindOfClass:NSDictionary.class]) {
+            if (completion) completion(NO, nil);
+            return;
+        }
+        NSDictionary *reply = json;
+        id bannedValue = reply[@"banned"];
+        BOOL banned = [bannedValue isKindOfClass:NSNumber.class] && [bannedValue boolValue];
+        NSDictionary *ban = [self dictionary:reply[@"ban"]];
+        if (ban != nil && FHMString(ban[@"name"]).length == 0) ban = nil;
+        // Win 版口径：只有同时拿到封禁记录才算命中，避免 banned 字段脏数据误拦。
+        if (banned && ban == nil) banned = NO;
+        if (completion) completion(banned, ban);
+    }];
+}
+
+- (NSDictionary *)statusAnnouncementInfo {
+    return [self dictionary:[self statusDictionary][@"announcementInfo"]];
+}
+
+- (NSString *)statusAnnouncementText {
+    return FHMString([self statusDictionary][@"announcement"]);
+}
+
+- (NSArray *)worlds {
+    id worlds = [self statusDictionary][@"worlds"];
+    if ([worlds isKindOfClass:NSArray.class]) return worlds;
+    return self.worldsFallback ?: @[];
+}
+
+- (void)refreshEndpoint {
+    [self refreshEndpointWithCompletion:nil];
+}
+
+- (void)refreshEndpointWithCompletion:(void (^)(void))completion {
+    if (self.endpointAddress.length > 0 && self.endpointAt != nil &&
+        [NSDate.date timeIntervalSinceDate:self.endpointAt] < 60.0) {
+        if (completion) completion();
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+    dispatch_async(queue, ^{
+        __block NSInteger ipv6 = -1;
+        __block NSInteger ipv4 = -1;
+        dispatch_group_t group = dispatch_group_create();
+        dispatch_group_async(group, queue, ^{
+            ipv6 = FHMTCPProbe(@"mc6.mcfhm.cn", 25565, AF_INET6);
+        });
+        dispatch_group_async(group, queue, ^{
+            ipv4 = FHMTCPProbe(@"frp-oak.com", 26122, AF_INET);
+        });
+        dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+            FHMApi *api = weakSelf;
+            if (api == nil) return;
+            api.endpointIpv6Ms = ipv6;
+            api.endpointIpv4Ms = ipv4;
+            if (ipv6 >= 0 && ipv4 >= 0) {
+                api.endpointAddress = (ipv6 <= ipv4 * 1.2 + 15) ? FHMIPv6Endpoint : FHMIPv4Endpoint;
+            } else if (ipv6 >= 0) {
+                api.endpointAddress = FHMIPv6Endpoint;
+            } else if (ipv4 >= 0) {
+                api.endpointAddress = FHMIPv4Endpoint;
+            }
+            api.endpointAt = NSDate.date;
+            NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+            if (api.endpointAddress.length > 0) {
+                [defaults setObject:api.endpointAddress forKey:@"FHMEndpointAddress"];
+                [defaults setDouble:api.endpointAt.timeIntervalSince1970 forKey:@"FHMEndpointAt"];
+                [defaults setInteger:api.endpointIpv6Ms forKey:@"FHMEndpointIpv6Ms"];
+                [defaults setInteger:api.endpointIpv4Ms forKey:@"FHMEndpointIpv4Ms"];
+            }
+            if (completion) completion();
+        });
+    });
+}
+
+- (NSString *)joinAddress {
+    NSString *configured = FHMString(self.configDictionary[@"serverAddress"]);
+    if (configured.length == 0) configured = FHMString(self.configDictionary[@"address"]);
+    if (!FHMIsAutoAddress(configured)) return configured;
+    if (self.endpointAddress.length > 0) return self.endpointAddress;
+    // 探测还没回来时先用 frp 顶着，它不依赖 IPv6。
+    return FHMIPv4Endpoint;
+}
+
+- (void)sendRequest:(NSURLRequest *)request
+         completion:(void (^)(id json, NSInteger status, NSString *error))completion {
+    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class]
+            ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id json = nil;
+        if (data.length > 0)
+            json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSString *message = nil;
+        if (error != nil) {
+            message = error.code == NSURLErrorTimedOut ? @"连接超时" : @"网络连接失败";
+        } else if (status < 200 || status >= 300) {
+            message = [NSString stringWithFormat:@"HTTP %ld", (long)status];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(json, status, message);
+        });
+    }];
+    [task resume];
+}
+
+- (void)getJSON:(NSString *)urlString
+      completion:(void (^)(id json, NSInteger status, NSString *error))completion {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url == nil) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(nil, 0, @"接口地址无效");
+        });
+        return;
+    }
+    NSURLRequest *request = [NSURLRequest requestWithURL:url
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:12.0];
+    [self sendRequest:request completion:completion];
+}
+
+- (void)postJSON:(NSString *)urlString
+             body:(NSDictionary *)body
+       completion:(void (^)(id json, NSInteger status, NSString *error))completion {
+    [self postJSONDetailed:urlString body:body
+                completion:^(id json, NSInteger status, NSString *bodyText, NSString *error) {
+        if (completion) completion(json, status, error);
+    }];
+}
+
+/// 握手用：把响应正文一并带回来，错误提示才能和 Win 版一样附上服务端说明。
+- (void)postJSONDetailed:(NSString *)urlString
+                    body:(NSDictionary *)body
+              completion:(void (^)(id json, NSInteger status,
+                                   NSString *bodyText, NSString *error))completion {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url == nil) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(nil, 0, @"", @"接口地址无效");
+        });
+        return;
+    }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15.0];
+    request.HTTPMethod = @"POST";
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    [[self.session dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class]
+            ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id json = data.length > 0
+            ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        NSString *text = data.length > 0
+            ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+        NSString *message = nil;
+        if (error != nil) {
+            message = error.code == NSURLErrorTimedOut ? @"连接超时" : @"网络连接失败";
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(json, status, text ?: @"", message);
+        });
+    }] resume];
+}
+
+- (void)refreshConfig:(void (^)(BOOL ok))completion {
+    NSString *url = [self.baseURLString stringByAppendingString:@"/api/config"];
+    [self getJSON:url completion:^(id json, NSInteger status, NSString *error) {
+        BOOL ok = error == nil && [json isKindOfClass:NSDictionary.class];
+        if (ok) {
+            self.config = json;
+            self.configLoadedAt = NSDate.date;
+            // 和 Win 版 MainWindow 一致：配置 5 分钟刷新一次。
+            self.configRefreshAt = [NSDate dateWithTimeIntervalSinceNow:300.0];
+        } else {
+            // 失败 1 分钟后重试，期间保留上一份配置。
+            self.configRefreshAt = [NSDate dateWithTimeIntervalSinceNow:60.0];
+        }
+        if (completion) completion(ok);
+    }];
+}
+
+- (BOOL)configRefreshDue {
+    if (self.configRefreshAt == nil) return YES;
+    return [NSDate.date compare:self.configRefreshAt] != NSOrderedAscending;
+}
+
+- (void)refreshStatus:(void (^)(BOOL ok))completion {
+    NSString *url = [self.baseURLString stringByAppendingString:@"/api/status"];
+    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+    [self getJSON:url completion:^(id json, NSInteger status, NSString *error) {
+        self.statusRoundTripMs = (NSInteger)((CFAbsoluteTimeGetCurrent() - started) * 1000.0);
+        BOOL ok = error == nil && [json isKindOfClass:NSDictionary.class];
+        if (ok) {
+            self.status = json;
+            self.statusLoadedAt = NSDate.date;
+            // 世界数据可能挂在 /api/status，也可能单独挂在 /api/worlds。
+            id worlds = ((NSDictionary *)json)[@"worlds"];
+            BOOL needWorldsFallback = ![worlds isKindOfClass:NSArray.class] ||
+                ((NSArray *)worlds).count == 0;
+            if (needWorldsFallback) {
+                NSString *worldsURL = [self.baseURLString stringByAppendingString:@"/api/worlds"];
+                [self getJSON:worldsURL completion:^(id reply, NSInteger code, NSString *worldsError) {
+                    id list = reply;
+                    if ([list isKindOfClass:NSDictionary.class])
+                        list = ((NSDictionary *)list)[@"list"];
+                    self.worldsFallback = [list isKindOfClass:NSArray.class] ? list : self.worldsFallback;
+                    if (completion) completion(YES);
+                }];
+                return;
+            }
+            self.worldsFallback = nil;
+        }
+        if (completion) completion(ok);
+    }];
+}
+
+- (BOOL)isLoopbackHost:(NSString *)host {
+    if (host.length == 0) return NO;
+    NSString *lower = host.lowercaseString;
+    if ([lower isEqualToString:@"localhost"]) return YES;
+    return [lower isEqualToString:@"127.0.0.1"] ||
+        [lower isEqualToString:@"::1"] || [lower isEqualToString:@"[::1]"];
+}
+
+- (NSString *)hostFromAddress:(NSString *)address {
+    NSString *value = FHMTrimmed(address ?: @"");
+    if ([value containsString:@"://"]) {
+        NSURL *url = [NSURL URLWithString:value];
+        if (url.host.length > 0) return url.host;
+    }
+    NSRange colon = [value rangeOfString:@":"];
+    if (colon.location != NSNotFound) return [value substringToIndex:colon.location];
+    return value;
+}
+
+- (NSString *)handshakeURLString {
+    if (self.configDictionary.count == 0) {
+        return @"https://api.mcfhm.cn/api/launcher/handshake";
+    }
+    NSString *explicit = FHMString(self.configDictionary[@"launcherHandshakeUrl"]);
+    if (explicit.length == 0) explicit = FHMString(self.configDictionary[@"handshakeUrl"]);
+    explicit = FHMTrimmed(explicit ?: @"");
+    if (explicit.length > 0) {
+        NSString *trimmed = [explicit hasSuffix:@"/"]
+            ? [explicit substringToIndex:explicit.length - 1] : explicit;
+        if ([trimmed.lowercaseString hasSuffix:@"/handshake"]) return trimmed;
+        return [trimmed stringByAppendingString:@"/handshake"];
+    }
+    // 没有下发 HTTPS 地址时，只允许本机调试走 HTTP；线上退回官方默认地址。
+    NSString *host = [self hostFromAddress:[self serverAddressText]];
+    if (![self isLoopbackHost:host]) return @"https://api.mcfhm.cn/api/launcher/handshake";
+    return [NSString stringWithFormat:@"http://%@:38212/handshake", host];
+}
+
+- (NSString *)sessionURLString {
+    if (self.configDictionary.count == 0) {
+        return @"https://api.mcfhm.cn/api/launcher/session";
+    }
+    NSString *explicit = FHMString(self.configDictionary[@"launcherSessionUrl"]);
+    explicit = FHMTrimmed(explicit ?: @"");
+    if (explicit.length > 0) {
+        return [explicit hasSuffix:@"/"] ? [explicit substringToIndex:explicit.length - 1] : explicit;
+    }
+    NSString *handshake = [self handshakeURLString];
+    if (handshake.length > 0 && [handshake.lowercaseString hasSuffix:@"/handshake"]) {
+        NSString *base = [handshake substringToIndex:handshake.length - @"/handshake".length];
+        return [base stringByAppendingString:@"/session"];
+    }
+    return nil;
+}
+
+- (NSString *)insecureReasonForURL:(NSString *)urlString stage:(NSString *)stage {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url == nil) return [NSString stringWithFormat:@"%@地址无效", stage];
+    if ([url.scheme.lowercaseString isEqualToString:@"https"]) return nil;
+    if ([self isLoopbackHost:url.host]) return nil;
+    return [NSString stringWithFormat:@"%@地址不是 HTTPS，拒绝发送正版令牌：%@", stage, urlString];
+}
+
+- (NSDictionary *)banFromJSON:(id)json {
+    if (![json isKindOfClass:NSDictionary.class]) return nil;
+    id ban = ((NSDictionary *)json)[@"ban"];
+    if (![ban isKindOfClass:NSDictionary.class]) return nil;
+    NSString *name = FHMString(((NSDictionary *)ban)[@"name"]);
+    return name.length > 0 ? ban : nil;
+}
+
+- (void)verifyJoinWithToken:(NSString *)token
+                 completion:(void (^)(NSString *error, NSDictionary *ban))completion {
+    if (token.length == 0) {
+        if (completion) completion(@"没有可用的正版登录令牌，请重新登录", nil);
+        return;
+    }
+    NSString *sessionURL = [self sessionURLString];
+    NSString *handshakeURL = [self handshakeURLString];
+    if (sessionURL.length == 0 || handshakeURL.length == 0) {
+        if (completion) completion(@"服务端没有配置 HTTPS 进服校验地址，无法启动", nil);
+        return;
+    }
+    NSString *insecure = [self insecureReasonForURL:sessionURL stage:@"正版校验"];
+    if (insecure.length == 0) insecure = [self insecureReasonForURL:handshakeURL stage:@"进服校验"];
+    if (insecure.length > 0) {
+        if (completion) completion(insecure, nil);
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    [self postJSONDetailed:sessionURL body:@{@"accessToken": token}
+         completion:^(id json, NSInteger status, NSString *bodyText, NSString *error) {
+        FHMApi *strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        NSDictionary *ban = [strongSelf banFromJSON:json];
+        if (status < 200 || status >= 300) {
+            // 与 Win 版一致：把服务端正文（最多 120 字）带进提示。
+            NSString *detail = FHMTrimText(bodyText);
+            NSString *message = [NSString stringWithFormat:@"正版校验被拒绝（HTTP %ld）%@",
+                (long)status, detail.length > 0 ? [@"：" stringByAppendingString:detail] : @""];
+            if (completion) completion(message, ban);
+            return;
+        }
+        if (error.length > 0) {
+            if (completion) completion([NSString stringWithFormat:@"正版校验服务%@", error], nil);
+            return;
+        }
+        NSDictionary *reply = [strongSelf dictionary:json];
+        if (reply == nil) {
+            if (completion) completion(@"正版校验服务返回了无法识别的内容", nil);
+            return;
+        }
+        id ok = reply[@"ok"];
+        if (![ok isKindOfClass:NSNumber.class] || ![ok boolValue]) {
+            if (completion) completion(@"正版校验服务没有确认结果", ban);
+            return;
+        }
+        NSString *ticket = FHMString(reply[@"token"]);
+        if (ticket.length == 0) {
+            if (completion) completion(@"正版校验服务没有返回票据", nil);
+            return;
+        }
+        [strongSelf postJSONDetailed:handshakeURL body:@{@"v": @2, @"token": ticket}
+                   completion:^(id replyJSON, NSInteger replyStatus, NSString *replyText, NSString *replyError) {
+            FHMApi *innerSelf = weakSelf;
+            if (innerSelf == nil) return;
+            NSDictionary *replyBan = [innerSelf banFromJSON:replyJSON];
+            if (replyStatus < 200 || replyStatus >= 300) {
+                NSString *detail = FHMTrimText(replyText);
+                NSString *message = [NSString stringWithFormat:@"进服校验被拒绝（HTTP %ld）%@",
+                    (long)replyStatus, detail.length > 0 ? [@"：" stringByAppendingString:detail] : @""];
+                if (completion) completion(message, replyBan);
+                return;
+            }
+            if (replyError.length > 0) {
+                if (completion) completion([NSString stringWithFormat:@"进服校验服务%@", replyError], nil);
+                return;
+            }
+            NSDictionary *handshakeReply = [innerSelf dictionary:replyJSON];
+            if (handshakeReply == nil) {
+                if (completion) completion(@"进服校验服务返回了无法识别的内容", nil);
+                return;
+            }
+            id replyOk = handshakeReply[@"ok"];
+            if (![replyOk isKindOfClass:NSNumber.class] || ![replyOk boolValue]) {
+                if (completion) completion(@"进服校验服务没有确认结果", replyBan);
+                return;
+            }
+            if (completion) completion(nil, nil);
+        }];
+    }];
+}
+
 @end
 
 #pragma mark - UI helpers
@@ -3099,9 +3983,10 @@ typedef void (^NCLRAuthCompletion)(NSString *token, NSString *name, NSString *er
     button.translatesAutoresizingMaskIntoConstraints = NO;
     [button.heightAnchor constraintGreaterThanOrEqualToConstant:42.0].active = YES;
     if (primary) {
-        [button setTitleColor:NCLRDarkMode ? UIColor.blackColor : UIColor.whiteColor forState:UIControlStateNormal];
+        [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor = NCLRAccent();
-        [button setTitleColor:NCLRDarkMode ? UIColor.blackColor : UIColor.whiteColor forState:UIControlStateDisabled];
+        [button setTitleColor:[UIColor.whiteColor colorWithAlphaComponent:0.62]
+                     forState:UIControlStateDisabled];
     } else {
         [button setTitleColor:NCLRColor(0.94, 0.94, 0.94, 1.0) forState:UIControlStateNormal];
         button.backgroundColor = NCLRRaisedSurface();
@@ -3295,12 +4180,235 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 }
 @end
 
+static NSString * const kNCLRAgreementAcceptedKey = @"cn.mcfhm.launcher.agreement.accepted";
+static NSString * const kNCLRAgreementVersionKey = @"cn.mcfhm.launcher.agreement.version";
+static NSString * const kNCLRAgreementVersion = @"2026-11-26";
+
+static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UIColor *foreground) {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:foreground forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    button.backgroundColor = background;
+    button.layer.cornerRadius = 12.0;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button.heightAnchor constraintEqualToConstant:46.0].active = YES;
+    return button;
+}
+
+@interface NCLRAgreementController : UIViewController
++ (BOOL)hasAcceptedAgreement;
++ (BOOL)presentIfNeededFrom:(UIViewController *)presenter;
+@end
+
+@implementation NCLRAgreementController {
+    NSLayoutConstraint *_textHeight;
+}
+
++ (BOOL)hasAcceptedAgreement {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    return [defaults boolForKey:kNCLRAgreementAcceptedKey] &&
+        [[defaults stringForKey:kNCLRAgreementVersionKey] isEqualToString:kNCLRAgreementVersion];
+}
+
++ (BOOL)presentIfNeededFrom:(UIViewController *)presenter {
+    if (presenter == nil || [self hasAcceptedAgreement]) return NO;
+    UIViewController *host = presenter;
+    while (host.presentedViewController != nil) {
+        if ([host.presentedViewController isKindOfClass:NCLRAgreementController.class]) return NO;
+        host = host.presentedViewController;
+    }
+    if ([host isKindOfClass:UIAlertController.class]) return NO;
+    NCLRAgreementController *controller = [[NCLRAgreementController alloc] init];
+    controller.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    controller.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [host presentViewController:controller animated:YES completion:nil];
+    return YES;
+}
+
+- (NSString *)agreementText {
+    NSString *path = [NSBundle.mainBundle pathForResource:@"Agreement" ofType:@"txt"];
+    NSString *text = path.length > 0
+        ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (text.length > 0) return text;
+    return @"繁花梦启动器用户协议（完整版）\n\n"
+        "使用本软件前，请阅读完整协议：https://mc.mcfhm.cn/terms.html\n"
+        "隐私政策：https://mc.mcfhm.cn/privacy.html\n\n"
+        "继续使用即表示你已阅读并同意上述条款。";
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.74];
+    self.view.accessibilityViewIsModal = YES;
+
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = NCLRSurface();
+    card.layer.cornerRadius = 20.0;
+    card.clipsToBounds = YES;
+    [self.view addSubview:card];
+
+    UILabel *title = [UILabel new];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.text = @"繁花梦启动器 用户协议（完整版）";
+    title.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
+    title.textColor = NCLRColor(0.96, 0.96, 0.96, 1.0);
+    title.numberOfLines = 0;
+    [card addSubview:title];
+
+    UILabel *subtitle = [UILabel new];
+    subtitle.translatesAutoresizingMaskIntoConstraints = NO;
+    subtitle.text = @"最后更新：2026-11-26 · 首次使用前请完整阅读";
+    subtitle.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    subtitle.textColor = FHMSecondaryText();
+    [card addSubview:subtitle];
+
+    UIView *textCard = [[UIView alloc] init];
+    textCard.translatesAutoresizingMaskIntoConstraints = NO;
+    textCard.backgroundColor = NCLRRaisedSurface();
+    textCard.layer.cornerRadius = 12.0;
+    textCard.clipsToBounds = YES;
+    [card addSubview:textCard];
+
+    UITextView *textView = [[UITextView alloc] init];
+    textView.translatesAutoresizingMaskIntoConstraints = NO;
+    textView.editable = NO;
+    textView.selectable = YES;
+    textView.backgroundColor = UIColor.clearColor;
+    textView.showsVerticalScrollIndicator = YES;
+    textView.alwaysBounceVertical = YES;
+    textView.textContainerInset = UIEdgeInsetsMake(6.0, 4.0, 6.0, 4.0);
+    NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
+    paragraph.lineSpacing = 5.0;
+    textView.attributedText = [[NSAttributedString alloc] initWithString:[self agreementText] attributes:@{
+        NSFontAttributeName : [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName : FHMSecondaryText(),
+        NSParagraphStyleAttributeName : paragraph,
+    }];
+    [textCard addSubview:textView];
+
+    UIButton *accept = NCLRAgreementButton(@"同意并继续", NCLRAccent(), UIColor.whiteColor);
+    [accept addTarget:self action:@selector(acceptTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *privacy = NCLRAgreementButton(@"隐私政策", NCLRRaisedSurface(),
+                                            NCLRColor(0.94, 0.94, 0.94, 1.0));
+    [privacy addTarget:self action:@selector(privacyTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *decline = NCLRAgreementButton(@"不同意", NCLRRaisedSurface(),
+                                            NCLRColor(0.94, 0.94, 0.94, 1.0));
+    [decline addTarget:self action:@selector(declineTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *minor = [[UIStackView alloc] initWithArrangedSubviews:@[privacy, decline]];
+    minor.axis = UILayoutConstraintAxisHorizontal;
+    minor.spacing = 10.0;
+    minor.distribution = UIStackViewDistributionFillEqually;
+
+    UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[accept, minor]];
+    actions.translatesAutoresizingMaskIntoConstraints = NO;
+    actions.axis = UILayoutConstraintAxisVertical;
+    actions.spacing = 10.0;
+    [card addSubview:actions];
+
+    _textHeight = [textCard.heightAnchor constraintEqualToConstant:320.0];
+    NSLayoutConstraint *wide = [card.widthAnchor constraintEqualToAnchor:self.view.widthAnchor constant:-36.0];
+    wide.priority = 750.0;
+    NSLayoutConstraint *centerY = [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor];
+    centerY.priority = 750.0;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.leadingAnchor constant:18.0],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-18.0],
+        [card.widthAnchor constraintLessThanOrEqualToConstant:620.0],
+        wide,
+        [card.topAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:16.0],
+        [card.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-16.0],
+        centerY,
+        [title.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24.0],
+        [title.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24.0],
+        [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:22.0],
+        [subtitle.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:title.trailingAnchor],
+        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:6.0],
+        [textCard.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [textCard.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [textCard.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:14.0],
+        _textHeight,
+        [textView.leadingAnchor constraintEqualToAnchor:textCard.leadingAnchor constant:8.0],
+        [textView.trailingAnchor constraintEqualToAnchor:textCard.trailingAnchor constant:-8.0],
+        [textView.topAnchor constraintEqualToAnchor:textCard.topAnchor constant:8.0],
+        [textView.bottomAnchor constraintEqualToAnchor:textCard.bottomAnchor constant:-8.0],
+        [actions.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [actions.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [actions.topAnchor constraintEqualToAnchor:textCard.bottomAnchor constant:14.0],
+        [actions.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-20.0],
+    ]];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (_textHeight != nil) {
+        CGFloat available = self.view.bounds.size.height - 300.0;
+        _textHeight.constant = MAX(180.0, MIN(400.0, available));
+    }
+}
+
+- (void)acceptTapped {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setBool:YES forKey:kNCLRAgreementAcceptedKey];
+    [defaults setObject:kNCLRAgreementVersion forKey:kNCLRAgreementVersionKey];
+    [defaults synchronize];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)declineTapped {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"不同意用户协议"
+                         message:@"不同意将无法使用繁花梦启动器。"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"继续阅读" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"退出应用" style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *action) { exit(0); }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)privacyTapped {
+    NSURL *url = [NSURL URLWithString:@"https://mc.mcfhm.cn/privacy.html"];
+    if (url == nil) return;
+    SFSafariViewController *safari = [[SFSafariViewController alloc] initWithURL:url];
+    [self presentViewController:safari animated:YES completion:nil];
+}
+
+@end
+
 @interface NCLRHomeController : NCLRPageController
 @property (nonatomic, strong) UILabel *prepareStatusLabel;
 @property (nonatomic, strong) UIButton *launchButton;
 @property (nonatomic, strong) UIButton *cancelLaunchDownload;
 @property (nonatomic, strong) UIProgressView *launchProgress;
 @property (nonatomic) BOOL checkingAccount;
+@property (nonatomic) BOOL joinVerified;
+@property (nonatomic) BOOL banChecked;
+@property (nonatomic, strong) UIView *announcementCard;
+@property (nonatomic, strong) UILabel *announcementTitleLabel;
+@property (nonatomic, strong) UILabel *announcementBodyLabel;
+@property (nonatomic, strong) UIButton *announcementLinkButton;
+@property (nonatomic, copy) NSString *announcementLinkURL;
+@property (nonatomic, strong) UILabel *serverTitleLabel;
+@property (nonatomic, strong) UILabel *serverAddressLabel;
+@property (nonatomic, strong) UILabel *serverStateLabel;
+@property (nonatomic, strong) UIView *serverStatusDot;
+@property (nonatomic, strong) UILabel *onlineValueLabel;
+@property (nonatomic, strong) UILabel *onlineMaxLabel;
+@property (nonatomic, strong) UILabel *playtimeValueLabel;
+@property (nonatomic, strong) UILabel *latencyValueLabel;
+@property (nonatomic, strong) UILabel *latencyUnitLabel;
+@property (nonatomic, strong) UILabel *worldHeaderLabel;
+@property (nonatomic, strong) UIStackView *worldStack;
+@property (nonatomic, strong) NSTimer *endpointTimer;
+@property (nonatomic, assign) NSInteger endpointTick;
+- (UIView *)worldHeaderRow;
+- (UIView *)worldRowWithValues:(NSArray *)values showsDivider:(BOOL)showsDivider;
+- (void)pollServer:(NSTimer *)timer;
 @end
 
 @implementation NCLRHomeController
@@ -3330,170 +4438,632 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self setupPage];
-    NCLRStore *store = NCLRStore.shared;
-    NCLRVersion *selected = store.selected;
+    FHMApi *api = FHMApi.shared;
 
-    UIView *hero = [self card];
-    hero.backgroundColor = NCLRSunkenSurface();
-    UILabel *heroEyebrow = [self eyebrow:@"NCLR · 游戏大厅"];
-    heroEyebrow.textColor = NCLRAccent();
-    NSString *heroTitleText = selected.name ?: @"Minecraft 26.3";
-    UILabel *heroTitle = [self label:heroTitleText
-                                size:28.0 weight:UIFontWeightBold
-                               color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
-    NSString *gameText = selected.gameVersion ?: @"26.3";
-    NSString *loaderText = selected.loader ?: @"Vanilla";
-    NSString *stateText = selected.installed ? @"已安装" : @"配置文件";
-    UILabel *heroDetail = [self label:[NSString stringWithFormat:@"%@ · %@ · %@",
-        gameText, loaderText, stateText]
-                                  size:11.0 weight:UIFontWeightRegular
-                                 color:NCLRColor(0.64, 0.64, 0.64, 1.0)];
-    UIButton *launch = [self button:@"启动游戏" action:@selector(launchTapped) primary:YES];
-    launch.titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
-    [launch.heightAnchor constraintEqualToConstant:50.0].active = YES;
+    [self.stack addArrangedSubview:[self headerWithTitle:@"主页"
+                                                subtitle:@"繁花梦 · Minecraft 26.3"
+                                             actionTitle:nil action:nil]];
+
+    // 公告条：只有服务端下发时才出现，样式跟 Win 版一致。
+    UIView *announcementCard = [self card];
+    announcementCard.backgroundColor = FHMAnnouncementSurface();
+    announcementCard.layer.cornerRadius = 10.0;
+    UILabel *announcementTitle = [self label:@"公告" size:12.5 weight:UIFontWeightSemibold
+                                        color:NCLRAccent()];
+    UILabel *announcementBody = [self label:@"" size:12.5 weight:UIFontWeightRegular
+                                       color:FHMSecondaryText()];
+    announcementBody.numberOfLines = 0;
+    UIButton *announcementLink = [UIButton buttonWithType:UIButtonTypeSystem];
+    [announcementLink setTitle:@"查看详情 ›" forState:UIControlStateNormal];
+    announcementLink.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    announcementLink.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    announcementLink.translatesAutoresizingMaskIntoConstraints = NO;
+    announcementLink.hidden = YES;
+    [announcementLink addTarget:self action:@selector(openAnnouncementLink)
+                forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *announcementStack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[announcementTitle, announcementBody, announcementLink]];
+    announcementStack.axis = UILayoutConstraintAxisVertical;
+    announcementStack.spacing = 4.0;
+    announcementStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [announcementCard addSubview:announcementStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [announcementStack.leadingAnchor constraintEqualToAnchor:announcementCard.leadingAnchor constant:16.0],
+        [announcementStack.trailingAnchor constraintEqualToAnchor:announcementCard.trailingAnchor constant:-16.0],
+        [announcementStack.topAnchor constraintEqualToAnchor:announcementCard.topAnchor constant:12.0],
+        [announcementStack.bottomAnchor constraintEqualToAnchor:announcementCard.bottomAnchor constant:-12.0],
+    ]];
+    announcementCard.hidden = YES;
+    self.announcementCard = announcementCard;
+    self.announcementTitleLabel = announcementTitle;
+    self.announcementBodyLabel = announcementBody;
+    self.announcementLinkButton = announcementLink;
+    [self.stack addArrangedSubview:announcementCard];
+
+    // 服务器信息带：金苹果图标、标题、地址/版本、状态点、快速启动。
+    UIView *serverCard = [self card];
+    serverCard.backgroundColor = NCLRSurface();
+    UITapGestureRecognizer *copyTap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                              action:@selector(handleServerCardTap:)];
+    copyTap.numberOfTapsRequired = 1;
+    copyTap.cancelsTouchesInView = NO;
+    [serverCard addGestureRecognizer:copyTap];
+
+    UIView *serverBadge = [[UIView alloc] init];
+    serverBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    serverBadge.backgroundColor = NCLRDarkMode
+        ? NCLRColor(0.165, 0.141, 0.094, 1.0) : NCLRColor(0.984, 0.957, 0.886, 1.0);
+    serverBadge.layer.cornerRadius = 11.0;
+    serverBadge.layer.borderWidth = 1.0;
+    serverBadge.layer.borderColor = (NCLRDarkMode
+        ? NCLRColor(0.290, 0.239, 0.110, 1.0) : NCLRColor(0.941, 0.886, 0.737, 1.0)).CGColor;
+    [serverCard addSubview:serverBadge];
+
+    UIImage *brandImage = [UIImage imageNamed:@"BrandIcon"];
+    UIImageView *brandView = [[UIImageView alloc] initWithImage:brandImage];
+    brandView.translatesAutoresizingMaskIntoConstraints = NO;
+    brandView.contentMode = UIViewContentModeScaleAspectFit;
+    brandView.hidden = brandImage == nil;
+    [serverBadge addSubview:brandView];
+    UILabel *brandFallback = [self label:@"繁" size:18.0 weight:UIFontWeightBold
+                                    color:(NCLRDarkMode ? NCLRColor(0.95, 0.72, 0.25, 1.0)
+                                                        : NCLRColor(0.55, 0.42, 0.08, 1.0))];
+    brandFallback.textAlignment = NSTextAlignmentCenter;
+    brandFallback.hidden = brandImage != nil;
+    [serverBadge addSubview:brandFallback];
+
+    UILabel *serverTitle = [self label:[api serverTitle] size:17.0 weight:UIFontWeightSemibold
+                                  color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+    serverTitle.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.serverTitleLabel = serverTitle;
+    UILabel *serverDetail = [self label:[NSString stringWithFormat:@"%@ · %@",
+        [api serverAddressDisplay], [api serverVersionText]]
+                                   size:11.5 weight:UIFontWeightRegular
+                                  color:NCLRColor(0.62, 0.62, 0.62, 1.0)];
+    serverDetail.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.serverAddressLabel = serverDetail;
+    UIStackView *serverTitles = [[UIStackView alloc] initWithArrangedSubviews:@[serverTitle, serverDetail]];
+    serverTitles.axis = UILayoutConstraintAxisVertical;
+    serverTitles.spacing = 4.0;
+    serverTitles.translatesAutoresizingMaskIntoConstraints = NO;
+    [serverCard addSubview:serverTitles];
+
+    UIView *statusDot = [[UIView alloc] init];
+    statusDot.translatesAutoresizingMaskIntoConstraints = NO;
+    statusDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+    statusDot.layer.cornerRadius = 3.0;
+    self.serverStatusDot = statusDot;
+    UILabel *serverState = [self label:@"离线" size:11.5 weight:UIFontWeightSemibold
+                                  color:NCLRColor(0.95, 0.62, 0.25, 1.0)];
+    self.serverStateLabel = serverState;
+    UIStackView *statusRow = [[UIStackView alloc] initWithArrangedSubviews:@[statusDot, serverState]];
+    statusRow.axis = UILayoutConstraintAxisHorizontal;
+    statusRow.spacing = 4.0;
+    statusRow.alignment = UIStackViewAlignmentCenter;
+    [statusDot.widthAnchor constraintEqualToConstant:6.0].active = YES;
+    [statusDot.heightAnchor constraintEqualToConstant:6.0].active = YES;
+
+    UIButton *launch = [self button:@"快速启动" action:@selector(launchTapped) primary:YES];
+    launch.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    [launch.widthAnchor constraintGreaterThanOrEqualToConstant:96.0].active = YES;
     self.launchButton = launch;
+    UIStackView *serverActions = [[UIStackView alloc] initWithArrangedSubviews:@[statusRow, launch]];
+    serverActions.axis = UILayoutConstraintAxisVertical;
+    serverActions.spacing = 7.0;
+    serverActions.alignment = UIStackViewAlignmentTrailing;
+    serverActions.translatesAutoresizingMaskIntoConstraints = NO;
+    [serverCard addSubview:serverActions];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [serverBadge.leadingAnchor constraintEqualToAnchor:serverCard.leadingAnchor constant:14.0],
+        [serverBadge.centerYAnchor constraintEqualToAnchor:serverCard.centerYAnchor],
+        [serverBadge.widthAnchor constraintEqualToConstant:44.0],
+        [serverBadge.heightAnchor constraintEqualToConstant:44.0],
+        [serverBadge.topAnchor constraintGreaterThanOrEqualToAnchor:serverCard.topAnchor constant:10.0],
+        [serverBadge.bottomAnchor constraintLessThanOrEqualToAnchor:serverCard.bottomAnchor constant:-10.0],
+        [brandView.centerXAnchor constraintEqualToAnchor:serverBadge.centerXAnchor],
+        [brandView.centerYAnchor constraintEqualToAnchor:serverBadge.centerYAnchor],
+        [brandView.widthAnchor constraintEqualToConstant:28.0],
+        [brandView.heightAnchor constraintEqualToConstant:28.0],
+        [brandFallback.leadingAnchor constraintEqualToAnchor:serverBadge.leadingAnchor],
+        [brandFallback.trailingAnchor constraintEqualToAnchor:serverBadge.trailingAnchor],
+        [brandFallback.centerYAnchor constraintEqualToAnchor:serverBadge.centerYAnchor],
+        [serverTitles.leadingAnchor constraintEqualToAnchor:serverBadge.trailingAnchor constant:14.0],
+        [serverTitles.centerYAnchor constraintEqualToAnchor:serverCard.centerYAnchor],
+        [serverTitles.trailingAnchor constraintLessThanOrEqualToAnchor:serverActions.leadingAnchor constant:-12.0],
+        [serverActions.trailingAnchor constraintEqualToAnchor:serverCard.trailingAnchor constant:-14.0],
+        [serverActions.centerYAnchor constraintEqualToAnchor:serverCard.centerYAnchor],
+        [serverActions.topAnchor constraintGreaterThanOrEqualToAnchor:serverCard.topAnchor constant:10.0],
+        [serverActions.bottomAnchor constraintLessThanOrEqualToAnchor:serverCard.bottomAnchor constant:-10.0],
+    ]];
+    [self.stack addArrangedSubview:serverCard];
+    [self.stack setCustomSpacing:18.0 afterView:serverCard];
+
     self.launchProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.launchProgress.progressTintColor = NCLRAccent();
     self.launchProgress.trackTintColor = NCLRRaisedSurface();
-    self.cancelLaunchDownload = [self button:@"取消下载" action:@selector(cancelLaunchPreparation) primary:NO];
-    UILabel *hint = [self label:NCLRResourcePreparer.shared.lastLine ?: @""
+    self.launchProgress.hidden = YES;
+    [self.stack addArrangedSubview:self.launchProgress];
+
+    NSString *lastPrepareLine = NCLRResourcePreparer.shared.lastLine ?: @"";
+    UILabel *hint = [self label:lastPrepareLine
                            size:12.0 weight:UIFontWeightMedium
                           color:NCLRColor(0.65, 0.65, 0.65, 1.0)];
     self.prepareStatusLabel = hint;
     hint.hidden = hint.text.length == 0;
-    UIStackView *heroStack = [[UIStackView alloc] initWithArrangedSubviews:
-        @[heroEyebrow, heroTitle, heroDetail, launch, self.launchProgress, hint, self.cancelLaunchDownload]];
-    heroStack.axis = UILayoutConstraintAxisVertical;
-    heroStack.spacing = 8.0;
-    heroStack.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *stagePanel = [UIView new];
-    stagePanel.translatesAutoresizingMaskIntoConstraints = NO;
-    stagePanel.backgroundColor = NCLRCanvas();
-    stagePanel.layer.cornerRadius = 16;
-    stagePanel.clipsToBounds = YES;
-    UIImageSymbolConfiguration *symbolStyle = [UIImageSymbolConfiguration configurationWithPointSize:108
-                                                                                          weight:UIImageSymbolWeightUltraLight];
-    UIImageView *orbit = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"circle.dotted"
-                                                                   withConfiguration:symbolStyle]];
-    orbit.translatesAutoresizingMaskIntoConstraints = NO;
-    orbit.tintColor = [NCLRAccent() colorWithAlphaComponent:0.26];
-    orbit.contentMode = UIViewContentModeScaleAspectFit;
-    [stagePanel addSubview:orbit];
-    NCLRPlayerStage *stage = [[NCLRPlayerStage alloc] initWithFrame:CGRectZero];
-    stage.translatesAutoresizingMaskIntoConstraints = NO;
-    [stagePanel addSubview:stage];
-    NCLRAuth *auth = NCLRAuth.shared;
-    UILabel *player = [self label:auth.name ?: @"访客" size:13 weight:UIFontWeightSemibold
-                             color:NCLRColor(0.94,0.94,0.94,1)];
-    player.textAlignment = NSTextAlignmentCenter;
-    [stagePanel addSubview:player];
-    [hero addSubview:stagePanel];
-    [hero addSubview:heroStack];
-    [NSLayoutConstraint activateConstraints:@[
-        [heroStack.leadingAnchor constraintEqualToAnchor:hero.leadingAnchor constant:20],
-        [heroStack.centerYAnchor constraintEqualToAnchor:hero.centerYAnchor],
-        [heroStack.topAnchor constraintGreaterThanOrEqualToAnchor:hero.topAnchor constant:18],
-        [heroStack.bottomAnchor constraintLessThanOrEqualToAnchor:hero.bottomAnchor constant:-18],
-        [stagePanel.leadingAnchor constraintEqualToAnchor:heroStack.trailingAnchor constant:14],
-        [stagePanel.trailingAnchor constraintEqualToAnchor:hero.trailingAnchor constant:-12],
-        [stagePanel.topAnchor constraintEqualToAnchor:hero.topAnchor constant:12],
-        [stagePanel.bottomAnchor constraintEqualToAnchor:hero.bottomAnchor constant:-12],
-        [stagePanel.widthAnchor constraintEqualToAnchor:hero.widthAnchor multiplier:0.41],
-        [stagePanel.heightAnchor constraintGreaterThanOrEqualToConstant:204],
-        [orbit.centerXAnchor constraintEqualToAnchor:stagePanel.centerXAnchor],
-        [orbit.centerYAnchor constraintEqualToAnchor:stagePanel.centerYAnchor constant:-6],
-        [orbit.widthAnchor constraintEqualToAnchor:stagePanel.widthAnchor multiplier:0.76],
-        [orbit.heightAnchor constraintEqualToAnchor:orbit.widthAnchor],
-        [stage.leadingAnchor constraintEqualToAnchor:stagePanel.leadingAnchor],
-        [stage.trailingAnchor constraintEqualToAnchor:stagePanel.trailingAnchor],
-        [stage.topAnchor constraintEqualToAnchor:stagePanel.topAnchor],
-        [stage.bottomAnchor constraintEqualToAnchor:player.topAnchor],
-        [player.leadingAnchor constraintEqualToAnchor:stagePanel.leadingAnchor constant:8],
-        [player.trailingAnchor constraintEqualToAnchor:stagePanel.trailingAnchor constant:-8],
-        [player.bottomAnchor constraintEqualToAnchor:stagePanel.bottomAnchor constant:-10],
-    ]];
-    NSDictionary *cached = NCLRReadAppearance(auth.uuid);
-    if (cached) [self loadStage:stage appearance:cached];
-    __weak typeof(self) weakSelf = self;
-    __weak NCLRPlayerStage *weakStage = stage;
-    [auth refreshAppearance:^(NSDictionary *appearance) {
-        if (![appearance isEqualToDictionary:cached] && weakStage) {
-            [weakSelf loadStage:weakStage appearance:appearance];
-        }
-    }];
-    [self.stack addArrangedSubview:hero];
+    [self.stack addArrangedSubview:hint];
 
+    self.cancelLaunchDownload = [self button:@"取消下载" action:@selector(cancelLaunchPreparation) primary:NO];
+    self.cancelLaunchDownload.hidden = YES;
+    [self.stack addArrangedSubview:self.cancelLaunchDownload];
+    [self.stack setCustomSpacing:26.0 afterView:self.cancelLaunchDownload];
+
+    // 数据：等宽三列，大号数值 + 单位，指标名另起一行。
     UIStackView *stats = [[UIStackView alloc] init];
     stats.axis = UILayoutConstraintAxisHorizontal;
-    stats.spacing = 10.0;
+    stats.spacing = 18.0;
     stats.distribution = UIStackViewDistributionFillEqually;
-    NSArray *statTitles = @[@"版本", @"模组", @"账号"];
-    BOOL premium = NCLRAuth.shared.token.length > 0;
-    NSString *accountText = premium
-        ? (NCLRAuth.shared.name ?: @"正版用户")
-        : @"未登录";
-    NSArray *statValues = @[
-        [NSString stringWithFormat:@"%lu", (unsigned long)store.versions.count],
-        [NSString stringWithFormat:@"%lu", (unsigned long)store.mods.count],
-        accountText,
-    ];
+    stats.translatesAutoresizingMaskIntoConstraints = NO;
+    NSArray *statTitles = @[@"在线玩家", @"全服累计游玩", @"服务器延迟"];
     for (NSInteger i = 0; i < statTitles.count; i++) {
-        UIView *card = [self card];
-        UILabel *title = [self eyebrow:statTitles[i]];
-        UILabel *value = [self label:statValues[i] size:20.0 weight:UIFontWeightBold
-                               color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
-        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, value]];
-        stack.axis = UILayoutConstraintAxisVertical;
-        stack.spacing = 5.0;
-        stack.translatesAutoresizingMaskIntoConstraints = NO;
-        [card addSubview:stack];
-        [NSLayoutConstraint activateConstraints:@[
-            [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
-            [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
-            [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:12.0],
-            [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12.0],
-        ]];
-        [stats addArrangedSubview:card];
+        UILabel *value = [self label:@"—" size:30.0 weight:UIFontWeightSemibold
+                                color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+        value.adjustsFontSizeToFitWidth = YES;
+        value.minimumScaleFactor = 0.7;
+        UIView *valueRow = value;
+        UILabel *unit = nil;
+        if (i == 0) {
+            unit = [self label:@"/ —" size:12.0 weight:UIFontWeightRegular
+                           color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+            self.onlineValueLabel = value;
+            self.onlineMaxLabel = unit;
+        } else if (i == 1) {
+            self.playtimeValueLabel = value;
+        } else {
+            unit = [self label:@"" size:12.0 weight:UIFontWeightRegular
+                           color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+            self.latencyValueLabel = value;
+            self.latencyUnitLabel = unit;
+        }
+        if (unit != nil) {
+            UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[value, unit]];
+            row.axis = UILayoutConstraintAxisHorizontal;
+            row.spacing = 6.0;
+            row.alignment = UIStackViewAlignmentLastBaseline;
+            [row.heightAnchor constraintEqualToConstant:42.0].active = YES;
+            valueRow = row;
+        } else {
+            [value.heightAnchor constraintEqualToConstant:42.0].active = YES;
+            valueRow = value;
+        }
+        UILabel *caption = [self label:statTitles[i] size:11.5 weight:UIFontWeightRegular
+                                   color:NCLRColor(0.55, 0.55, 0.55, 1.0)];
+        UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[valueRow, caption]];
+        column.axis = UILayoutConstraintAxisVertical;
+        column.spacing = 8.0;
+        [stats addArrangedSubview:column];
     }
     [self.stack addArrangedSubview:stats];
+    [self.stack setCustomSpacing:26.0 afterView:stats];
 
-    [self.stack addArrangedSubview:[self eyebrow:@"版本库"]];
-    for (NCLRVersion *version in store.versions) {
-        UIView *card = [self card];
-        UIView *row = [self rowWithTitle:version.name
-                                 detail:[NSString stringWithFormat:@"%@ · %@",
-                                    version.gameVersion, version.loader]];
-        NSString *badgeTitle = [version.identifier isEqualToString:store.selectedVersion]
-            ? @"当前" : (version.installed ? @"已安装" : @"配置");
-        UIColor *badgeColor = [version.identifier isEqualToString:store.selectedVersion]
-            ? NCLRColor(0.95, 0.95, 0.95, 1.0)
-            : NCLRColor(0.58, 0.58, 0.58, 1.0);
-        UILabel *badge = [self label:badgeTitle
-                                size:10.0 weight:UIFontWeightSemibold
-                               color:badgeColor];
-        [card addSubview:row];
-        [card addSubview:badge];
-        [NSLayoutConstraint activateConstraints:@[
-            [row.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
-            [row.topAnchor constraintEqualToAnchor:card.topAnchor constant:12.0],
-            [row.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12.0],
-            [row.trailingAnchor constraintLessThanOrEqualToAnchor:badge.leadingAnchor constant:-12.0],
-            [badge.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
-            [badge.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-        ]];
-        [self.stack addArrangedSubview:card];
-    }
+    // 世界数据：表头 + 7 列等宽行，数值全部来自 /api/status。
+    UILabel *worldHeader = [self label:@"世界数据" size:16.0 weight:UIFontWeightSemibold
+                                   color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+    self.worldHeaderLabel = worldHeader;
+    UIView *divider = [[UIView alloc] init];
+    divider.translatesAutoresizingMaskIntoConstraints = NO;
+    divider.backgroundColor = NCLRColor(0.20, 0.21, 0.24, 1.0);
+    [divider.heightAnchor constraintEqualToConstant:0.5].active = YES;
+
+    UIStackView *worldStack = [[UIStackView alloc] init];
+    worldStack.axis = UILayoutConstraintAxisVertical;
+    worldStack.spacing = 0.0;
+    worldStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.worldStack = worldStack;
+
+    UIStackView *worldSection = [[UIStackView alloc] initWithArrangedSubviews:
+        @[worldHeader, [self worldHeaderRow], divider, worldStack]];
+    worldSection.axis = UILayoutConstraintAxisVertical;
+    worldSection.spacing = 8.0;
+    worldSection.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.stack addArrangedSubview:worldSection];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(prepareProgress:) name:NCLRPrepareProgressNotification object:nil];
     [center addObserver:self selector:@selector(prepareFinished:) name:NCLRPrepareFinishedNotification object:nil];
+    [center addObserver:self selector:@selector(accountDidChange) name:NCLRAvatarUpdatedNotification object:nil];
+    [self applyWorlds];
+    [self refreshServerInfo];
     [self updateLaunchControlsAnimated:NO];
+    self.endpointTimer = [NSTimer scheduledTimerWithTimeInterval:20.0 target:self
+        selector:@selector(pollServer:) userInfo:nil repeats:YES];
+}
+
+- (void)pollServer:(NSTimer *)timer {
+    (void)timer;
+    if (NCLRResourcePreparer.shared.preparing) return;
+    __weak typeof(self) weakSelf = self;
+    FHMApi *api = FHMApi.shared;
+    // 状态 20 秒一轮；配置按 5 分钟（失败 1 分钟）节流，和 Win 版 MainWindow 一致。
+    if ([api configRefreshDue]) {
+        [api refreshConfig:^(BOOL ok) {
+            (void)ok;
+            [weakSelf applyConfig];
+        }];
+    }
+    [api refreshStatus:^(BOOL ok) {
+        (void)ok;
+        [weakSelf applyConfig];
+        [weakSelf applyStatus];
+    }];
+    self.endpointTick += 1;
+    if (self.endpointTick % 3 == 0) [api refreshEndpoint];
+}
+
+- (UIView *)worldHeaderRow {
+    NSArray *titles = @[@"世界", @"环境", @"玩家", @"天数", @"时间", @"天气", @"难度"];
+    NSArray<NSNumber *> *weights = @[@2.0, @1.3, @0.8, @0.9, @0.9, @0.8, @0.8];
+    CGFloat total = 7.5;
+    UIView *row = [[UIView alloc] init];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [row.heightAnchor constraintEqualToConstant:24.0].active = YES;
+    UILabel *previous = nil;
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UILabel *label = [self label:titles[i] size:11.5 weight:UIFontWeightRegular
+                                color:NCLRColor(0.55, 0.55, 0.55, 1.0)];
+        label.lineBreakMode = NSLineBreakByTruncatingTail;
+        label.translatesAutoresizingMaskIntoConstraints = NO;
+        [label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                             forAxis:UILayoutConstraintAxisHorizontal];
+        [row addSubview:label];
+        [label.centerYAnchor constraintEqualToAnchor:row.centerYAnchor].active = YES;
+        [label.widthAnchor constraintEqualToAnchor:row.widthAnchor
+            multiplier:weights[i].doubleValue / total].active = YES;
+        if (previous == nil) {
+            [label.leadingAnchor constraintEqualToAnchor:row.leadingAnchor].active = YES;
+        } else {
+            [label.leadingAnchor constraintEqualToAnchor:previous.trailingAnchor].active = YES;
+        }
+        previous = label;
+    }
+    return row;
+}
+
+- (UIView *)worldRowWithValues:(NSArray *)values showsDivider:(BOOL)showsDivider {
+    NSArray<NSNumber *> *weights = @[@2.0, @1.3, @0.8, @0.9, @0.9, @0.8, @0.8];
+    CGFloat total = 7.5;
+    UIView *container = [[UIView alloc] init];
+    container.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *row = [[UIView alloc] init];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [container addSubview:row];
+    UILabel *previous = nil;
+    for (NSInteger i = 0; i < values.count && i < 7; i++) {
+        NSString *text = [values[i] isKindOfClass:NSString.class] ? values[i] : @"—";
+        UIColor *color = i == 0 ? NCLRColor(1.0, 1.0, 1.0, 1.0)
+            : ([text isEqualToString:@"—"] ? NCLRColor(0.48, 0.48, 0.48, 1.0)
+                                           : NCLRColor(0.78, 0.78, 0.78, 1.0));
+        UILabel *label = [self label:text size:12.5
+                               weight:(i == 0 ? UIFontWeightSemibold : UIFontWeightRegular)
+                                color:color];
+        label.lineBreakMode = NSLineBreakByTruncatingTail;
+        label.translatesAutoresizingMaskIntoConstraints = NO;
+        [label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                             forAxis:UILayoutConstraintAxisHorizontal];
+        [row addSubview:label];
+        [label.centerYAnchor constraintEqualToAnchor:row.centerYAnchor].active = YES;
+        [label.widthAnchor constraintEqualToAnchor:row.widthAnchor
+            multiplier:weights[i].doubleValue / total].active = YES;
+        if (previous == nil) {
+            [label.leadingAnchor constraintEqualToAnchor:row.leadingAnchor].active = YES;
+        } else {
+            [label.leadingAnchor constraintEqualToAnchor:previous.trailingAnchor].active = YES;
+        }
+        previous = label;
+    }
+    UIView *line = [[UIView alloc] init];
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    line.backgroundColor = NCLRColor(0.16, 0.17, 0.20, 1.0);
+    [container addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+        [row.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:container.topAnchor],
+        [row.heightAnchor constraintGreaterThanOrEqualToConstant:36.0],
+        [line.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+        [line.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+        [line.topAnchor constraintEqualToAnchor:row.bottomAnchor],
+        [line.heightAnchor constraintEqualToConstant:(showsDivider ? 0.5 : 0.0)],
+        [line.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+    ]];
+    return container;
+}
+
+- (void)showHomeMessage:(NSString *)message {
+    if (message.length == 0) return;
+    self.prepareStatusLabel.text = message;
+    [self updateLaunchControlsAnimated:YES];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.4 * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+        NCLRHomeController *strongSelf = weakSelf;
+        if (strongSelf == nil || NCLRResourcePreparer.shared.preparing) return;
+        if (![strongSelf.prepareStatusLabel.text isEqualToString:message]) return;
+        strongSelf.prepareStatusLabel.text = @"";
+        [strongSelf updateLaunchControlsAnimated:YES];
+    });
+}
+
+- (void)handleServerCardTap:(UITapGestureRecognizer *)sender {
+    // 点在「快速启动」按钮上时只启动，不再复制地址。
+    if (self.launchButton != nil && self.launchButton.superview != nil) {
+        CGPoint point = [sender locationInView:self.launchButton.superview];
+        if (CGRectContainsPoint(self.launchButton.frame, point)) return;
+    }
+    [self copyServerAddress];
+}
+
+- (void)copyServerAddress {
+    FHMApi *api = FHMApi.shared;
+    if ([api serverAddressIsAuto]) {
+        [self showHomeMessage:@"启动器会自动选择延迟较低的线路，不需要手动填写地址"];
+        return;
+    }
+    NSString *address = [api configuredServerAddress];
+    if (address.length == 0) address = @"mcfhm.cn";
+    UIPasteboard.generalPasteboard.string = address;
+    [self showHomeMessage:[NSString stringWithFormat:@"已复制服务器地址：%@", address]];
+}
+
+- (void)openAnnouncementLink {
+    NSString *value = FHMTrimmed(self.announcementLinkURL ?: @"");
+    NSURL *url = value.length > 0 ? [NSURL URLWithString:value] : nil;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (url == nil || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) {
+        [self showHomeMessage:@"公告链接不是有效的网页地址"];
+        return;
+    }
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+}
+
+- (void)accountDidChange {
+    self.joinVerified = NO;
+    self.banChecked = NO;
+}
+
+- (void)refreshServerInfo {
+    __weak typeof(self) weakSelf = self;
+    FHMApi *api = FHMApi.shared;
+    // 线路探测回来后刷新一次地址显示。
+    [api refreshEndpointWithCompletion:^{ [weakSelf applyConfig]; }];
+    [api refreshConfig:^(BOOL configOK) {
+        NCLRHomeController *strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        [strongSelf applyConfig];
+        [api refreshStatus:^(BOOL statusOK) {
+            [weakSelf applyStatus];
+        }];
+    }];
+}
+
+- (void)applyConfig {
+    FHMApi *api = FHMApi.shared;
+    NSString *name = [api serverTitle];
+    if ([name hasSuffix:@"服务器"] && name.length > 3) {
+        name = [name substringToIndex:name.length - 3];
+    }
+    name = FHMTrimmed(name ?: @"");
+    if (name.length == 0) name = @"繁花梦";
+    self.serverTitleLabel.text = [NSString stringWithFormat:@"%@ · 生存主服", name];
+    self.serverAddressLabel.text = [NSString stringWithFormat:@"%@ · %@",
+        [api serverAddressDisplay], [api serverVersionText]];
+    [self applyAnnouncement];
+}
+
+- (void)applyAnnouncement {
+    FHMApi *api = FHMApi.shared;
+    NSDictionary *configured = [api announcement];
+    NSDictionary *info = [api statusAnnouncementInfo];
+    if (info != nil) {
+        id infoEnabled = info[@"enabled"];
+        BOOL enabled = [infoEnabled isKindOfClass:NSNumber.class]
+            ? [infoEnabled boolValue] : YES;
+        if (!enabled || FHMString(info[@"body"]).length == 0) info = nil;
+    }
+    if (info == nil) {
+        id enabledValue = configured[@"enabled"];
+        // Win 版 Bool(ann["enabled"])：缺字段按关闭处理。
+        BOOL enabled = [enabledValue isKindOfClass:NSNumber.class]
+            ? [enabledValue boolValue] : NO;
+        NSString *body = FHMString(configured[@"body"]);
+        if (enabled && body.length > 0) info = configured;
+    }
+    if (info == nil) {
+        NSString *legacy = [api statusAnnouncementText];
+        if (legacy.length > 0) {
+            info = @{@"title" : @"公告", @"body" : legacy, @"level" : @"info"};
+        }
+    }
+    if (info == nil) {
+        self.announcementCard.hidden = YES;
+        self.announcementLinkButton.hidden = YES;
+        self.announcementLinkURL = nil;
+        return;
+    }
+    NSString *level = FHMString(info[@"level"]);
+    NSString *title = FHMString(info[@"title"]);
+    NSString *body = FHMString(info[@"body"]);
+    UIColor *accent = FHMAnnouncementAccent(level);
+    self.announcementCard.hidden = NO;
+    self.announcementCard.backgroundColor = FHMAnnouncementSurfaceForLevel(level);
+    self.announcementTitleLabel.text = title.length > 0 ? title : @"公告";
+    self.announcementTitleLabel.textColor = accent;
+    self.announcementBodyLabel.text = body ?: @"";
+    NSString *linkURL = FHMTrimmed(FHMString(info[@"linkUrl"]) ?: @"");
+    self.announcementLinkURL = linkURL.length > 0 ? linkURL : nil;
+    if (linkURL.length > 0) {
+        NSString *linkText = FHMString(info[@"linkText"]);
+        if (linkText.length == 0) linkText = @"查看详情";
+        [self.announcementLinkButton setTitle:[linkText stringByAppendingString:@" ›"]
+                                     forState:UIControlStateNormal];
+        [self.announcementLinkButton setTitleColor:accent forState:UIControlStateNormal];
+        self.announcementLinkButton.hidden = NO;
+    } else {
+        self.announcementLinkButton.hidden = YES;
+    }
+}
+
+- (void)setStatValue:(UILabel *)label text:(NSString *)text size:(CGFloat)size color:(UIColor *)color {
+    label.text = text;
+    label.font = [UIFont systemFontOfSize:size weight:(size >= 30.0 ? UIFontWeightSemibold : UIFontWeightRegular)];
+    label.textColor = color;
+}
+
+- (void)applyStatus {
+    FHMApi *api = FHMApi.shared;
+    BOOL online = [api serverOnline];
+    NSInteger onlineCount = [api playersOnlineNumber];
+    NSInteger maxCount = [api playersMaxNumber];
+    UIColor *strong = NCLRColor(1.0, 1.0, 1.0, 1.0);
+    UIColor *muted = NCLRColor(0.52, 0.52, 0.52, 1.0);
+    UIColor *green = NCLRColor(0.29, 0.85, 0.35, 1.0);
+    UIColor *orange = NCLRColor(0.95, 0.62, 0.25, 1.0);
+
+    if (online) {
+        [self setStatValue:self.onlineValueLabel
+                       text:[NSString stringWithFormat:@"%ld", (long)onlineCount]
+                       size:30.0 color:strong];
+        self.onlineMaxLabel.text = maxCount > 0
+            ? [NSString stringWithFormat:@"/ %ld", (long)maxCount] : @"";
+    } else {
+        [self setStatValue:self.onlineValueLabel text:@"暂无数据" size:13.0 color:muted];
+        self.onlineMaxLabel.text = @"";
+    }
+
+    NSString *playtime = [api playtimeText];
+    if (playtime.length > 0) {
+        [self setStatValue:self.playtimeValueLabel text:playtime size:30.0 color:strong];
+    } else {
+        [self setStatValue:self.playtimeValueLabel text:@"暂无数据" size:13.0 color:muted];
+    }
+
+    NSInteger latency = [api latencyMilliseconds];
+    if (online && latency >= 0 && latency <= 2000) {
+        [self setStatValue:self.latencyValueLabel
+                       text:[NSString stringWithFormat:@"%ld", (long)latency]
+                       size:30.0 color:(latency <= 800 ? green : orange)];
+        self.latencyUnitLabel.text = @"ms";
+    } else {
+        [self setStatValue:self.latencyValueLabel text:@"暂无数据" size:13.0 color:muted];
+        self.latencyUnitLabel.text = @"";
+    }
+
+    self.serverStateLabel.text = online ? @"在线" : @"离线";
+    self.serverStateLabel.textColor = online ? green : orange;
+    self.serverStatusDot.backgroundColor = online ? green : orange;
+
+    [self applyWorlds];
+    [self applyAnnouncement];
+}
+
+- (void)applyWorlds {
+    for (UIView *view in self.worldStack.arrangedSubviews.copy) {
+        [self.worldStack removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    NSMutableArray *worlds = [[FHMApi.shared worlds] mutableCopy];
+    if (worlds.count == 0) {
+        worlds = [@[
+            @{@"name" : @"world", @"environment" : @"主世界"},
+            @{@"name" : @"world_nether", @"environment" : @"下界"},
+            @{@"name" : @"world_the_end", @"environment" : @"末地"},
+        ] mutableCopy];
+    }
+    for (NSInteger index = 0; index < (NSInteger)worlds.count; index++) {
+        id item = worlds[index];
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *world = item;
+        NSString *name = FHMString(world[@"name"]);
+        if (name.length == 0) name = FHMString(world[@"world"]);
+        if (name.length == 0) continue;
+
+        NSString *environment = FHMString(world[@"environment"]);
+        if (environment.length == 0) {
+            NSString *key = FHMString(world[@"environmentKey"]).lowercaseString;
+            if ([key isEqualToString:@"normal"] || [key isEqualToString:@"overworld"]) environment = @"主世界";
+            else if ([key isEqualToString:@"nether"]) environment = @"下界";
+            else if ([key isEqualToString:@"the_end"] || [key isEqualToString:@"end"]) environment = @"末地";
+        }
+        if (environment.length == 0) environment = @"—";
+
+        id playersValue = world[@"players"];
+        NSString *players = [playersValue isKindOfClass:NSNumber.class]
+            ? [NSString stringWithFormat:@"%ld", (long)[playersValue integerValue]] : @"—";
+        id dayValue = world[@"day"];
+        NSString *day = [dayValue isKindOfClass:NSNumber.class]
+            ? [NSString stringWithFormat:@"%ld", (long)[dayValue integerValue]] : @"—";
+        NSString *time = FHMClockText(world[@"time"]);
+        if (time.length == 0) time = @"—";
+        NSString *weather = FHMString(world[@"weather"]);
+        if (weather.length == 0) weather = @"—";
+        NSString *difficulty = FHMString(world[@"difficulty"]);
+        if (difficulty.length == 0) difficulty = @"—";
+
+        [self.worldStack addArrangedSubview:[self worldRowWithValues:
+            @[name, environment, players, day, time, weather, difficulty]
+            showsDivider:(index < (NSInteger)worlds.count - 1)]];
+    }
+}
+
+- (void)presentJoinRejection:(NSString *)message ban:(NSDictionary *)ban {
+    if (ban == nil) {
+        [self showLaunchError:message];
+        return;
+    }
+    NSString *reason = NCLRString(ban[@"reason"]);
+    NSString *expires = NCLRString(ban[@"expires"]);
+    NSString *created = NCLRString(ban[@"created"]);
+    NSString *playerName = NCLRString(ban[@"name"]);
+    BOOL permanent = [ban[@"permanent"] isKindOfClass:NSNumber.class]
+        ? [ban[@"permanent"] boolValue] : (expires.length == 0);
+    NSDictionary *notice = [FHMApi.shared banNotice];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSString *intro = NCLRString(notice[@"intro"]);
+    if (intro.length > 0) [lines addObject:intro];
+    if (playerName.length > 0) [lines addObject:[NSString stringWithFormat:@"玩家：%@", playerName]];
+    if (reason.length > 0) [lines addObject:[NSString stringWithFormat:@"原因：%@", reason]];
+    if (created.length > 0) [lines addObject:[NSString stringWithFormat:@"封禁时间：%@", created]];
+    [lines addObject:[NSString stringWithFormat:@"期限：%@",
+        permanent ? @"永久" : (expires.length > 0 ? expires : @"未知")]];
+    NSString *title = NCLRString(notice[@"title"]);
+    if (title.length == 0) title = @"你已被繁花梦服务器封禁";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:[lines componentsJoinedByString:@"\n"]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    NSString *appeal = NCLRString(notice[@"appealUrl"]);
+    if (appeal.length == 0) appeal = @"https://ss.mcfhm.cn";
+    NSURL *appealURL = [NSURL URLWithString:appeal];
+    NSString *appealScheme = appealURL.scheme.lowercaseString;
+    if (appealURL != nil &&
+        ([appealScheme isEqualToString:@"http"] || [appealScheme isEqualToString:@"https"])) {
+        NSString *appealText = NCLRString(notice[@"appealText"]);
+        if (appealText.length == 0) appealText = @"前往申诉";
+        [alert addAction:[UIAlertAction actionWithTitle:appealText
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            [[UIApplication sharedApplication] openURL:appealURL
+                                                 options:@{}
+                                       completionHandler:nil];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)updateLaunchControlsAnimated:(BOOL)animated {
     NCLRResourcePreparer *preparer = NCLRResourcePreparer.shared;
     BOOL preparing = preparer.preparing;
-    NSString *title = self.checkingAccount ? @"正在验证账号…" : @"启动游戏";
+    NSString *title = self.checkingAccount ? @"正在验证账号…" : @"快速启动";
     if (preparing) {
         title = preparer.cancelRequested ? @"正在取消…"
             : preparer.cancellable ? @"正在下载游戏资源…" : @"正在组装游戏资源…";
@@ -3566,28 +5136,50 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
                                                 encoding:NSUTF8StringEncoding error:nil];
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [NCLRAgreementController presentIfNeededFrom:self];
+}
+
 - (void)launchTapped {
     if (NCLRResourcePreparer.shared.preparing || self.checkingAccount) return;
+    if (![NCLRAgreementController hasAcceptedAgreement]) {
+        [NCLRAgreementController presentIfNeededFrom:self];
+        return;
+    }
     NCLRAuth *auth = NCLRAuth.shared;
-    NSDictionary *offlineProfile = nil;
     if (auth.token.length == 0 || NCLRTokenExpired(auth.token)) {
-        if (auth.token.length > 0) {
-            [auth logout];
-            [[NSNotificationCenter defaultCenter] postNotificationName:NCLRAvatarUpdatedNotification object:auth];
-        }
-        offlineProfile = NCLRActiveOfflineProfile();
-        if (offlineProfile == nil) {
-            [self showLaunchError:@"请在账号页登录 Microsoft 正版账号后启动游戏。"];
+        // 与 Win 版一致：优先用 refresh_token 续期，续不上才要求重新登录。
+        if (auth.refreshToken.length == 0) {
+            BOOL expired = auth.token.length > 0;
+            if (expired) {
+                [auth logout];
+                [[NSNotificationCenter defaultCenter] postNotificationName:NCLRAvatarUpdatedNotification object:auth];
+            }
+            [self showLaunchError:expired ? @"正版登录状态已失效，请到个人主页重新登录。"
+                                          : @"请先在个人主页登录 Microsoft 正版账号，再启动游戏。"];
             return;
         }
-        auth.offlineProfile = offlineProfile;
-        auth.name = offlineProfile[@"name"];
-        auth.uuid = offlineProfile[@"uuid"];
-        auth.avatarURL = nil;
-    } else {
-        auth.offlineProfile = nil;
+        __weak typeof(self) weakSelf = self;
+        self.checkingAccount = YES;
+        self.prepareStatusLabel.text = @"正在续期正版登录…";
+        [self updateLaunchControlsAnimated:YES];
+        [auth ensureValidTokenWithCompletion:^(NSString *token, NSString *error) {
+            NCLRHomeController *strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            strongSelf.checkingAccount = NO;
+            if (error.length > 0 || token.length == 0) {
+                [strongSelf updateLaunchControlsAnimated:YES];
+                [strongSelf showLaunchError:(error.length > 0 ? error
+                    : @"正版登录状态已失效，请到个人主页重新登录。")];
+                return;
+            }
+            [strongSelf updateLaunchControlsAnimated:NO];
+            [strongSelf launchTapped];
+        }];
+        return;
     }
-    if (offlineProfile == nil && (auth.uuid.length == 0 || !NCLRAvatarURLForName(auth.name))) {
+    if (auth.uuid.length == 0 || !NCLRAvatarURLForName(auth.name)) {
         self.checkingAccount = YES;
         [self updateLaunchControlsAnimated:YES];
         [auth fetchProfileWithToken:auth.token completion:^(NSString *token, NSString *name, NSString *error) {
@@ -3602,6 +5194,28 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         return;
     }
 
+    // 和 Win 版一致：先查封禁名单，命中就终止，不下载资源、不申请票据。
+    if (!self.banChecked) {
+        __weak typeof(self) weakSelf = self;
+        self.checkingAccount = YES;
+        self.prepareStatusLabel.text = @"正在检查封禁名单…";
+        [self updateLaunchControlsAnimated:YES];
+        [FHMApi.shared checkBanWithName:auth.name uuid:auth.uuid completion:^(BOOL banned, NSDictionary *ban) {
+            NCLRHomeController *strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            strongSelf.checkingAccount = NO;
+            strongSelf.banChecked = YES;
+            if (banned) {
+                strongSelf.banChecked = NO;
+                [strongSelf updateLaunchControlsAnimated:YES];
+                [strongSelf presentJoinRejection:@"你已被繁花梦服务器封禁" ban:ban];
+                return;
+            }
+            [strongSelf launchTapped];
+        }];
+        return;
+    }
+
     NSString *resources = [NCLRDocuments() stringByAppendingPathComponent:@"horizon-client/26.3"];
     NSFileManager *files = NSFileManager.defaultManager;
     NSArray<NSString *> *required = @[@"horizon-resources.json", @"assets/minecraft/sounds.json", @"assets/minecraft/sounds"];
@@ -3610,6 +5224,27 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
             [self prepareResources];
             return;
         }
+    }
+
+    // 正版账号进服前先换票并提交握手，失败就不进游戏。
+    if (!self.joinVerified) {
+        __weak typeof(self) weakSelf = self;
+        self.checkingAccount = YES;
+        self.prepareStatusLabel.text = @"正在校验进服资格…";
+        [self updateLaunchControlsAnimated:YES];
+        [FHMApi.shared verifyJoinWithToken:auth.token completion:^(NSString *error, NSDictionary *handshakeBan) {
+            NCLRHomeController *innerSelf = weakSelf;
+            if (innerSelf == nil) return;
+            innerSelf.checkingAccount = NO;
+            if (error.length > 0) {
+                [innerSelf updateLaunchControlsAnimated:YES];
+                [innerSelf presentJoinRejection:error ban:handshakeBan];
+                return;
+            }
+            innerSelf.joinVerified = YES;
+            [innerSelf launchTapped];
+        }];
+        return;
     }
 
     [self writePerformanceOptions];
@@ -3621,46 +5256,28 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     unsetenv("HORIZON_OFFLINE_SKIN");
     unsetenv("HORIZON_OFFLINE_CAPE");
     unsetenv("HORIZON_OFFLINE_SKIN_MODEL");
-    if (offlineProfile) {
-        // No Microsoft session: the engine runs the profile offline and the
-        // skin and cape come straight from the account folder.
-        unsetenv("HORIZON_SESSION_FILE");
+    NSData *sessionData = [NSJSONSerialization dataWithJSONObject:@{
+        @"name": auth.name, @"uuid": auth.uuid, @"access_token": auth.token, @"user_type": @"msa"
+    } options:0 error:nil];
+    if (![sessionData writeToFile:sessionPath options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nil] ||
+        ![files setAttributes:@{NSFilePosixPermissions: @0600} ofItemAtPath:sessionPath error:nil]) {
         [files removeItemAtPath:sessionPath error:nil];
-        setenv("HORIZON_PLAYER_NAME", [(NSString *)offlineProfile[@"name"] UTF8String], 1);
-        NSString *skinPath = NCLRString(offlineProfile[@"skin"]);
-        if (skinPath.length > 0 && [files fileExistsAtPath:skinPath]) {
-            setenv("HORIZON_OFFLINE_SKIN", skinPath.UTF8String, 1);
-            setenv("HORIZON_OFFLINE_SKIN_MODEL",
-                   [offlineProfile[@"slim"] boolValue] ? "slim" : "classic", 1);
-        }
-        NSString *capePath = NCLRString(offlineProfile[@"cape"]);
-        if (capePath.length > 0 && [files fileExistsAtPath:capePath]) {
-            setenv("HORIZON_OFFLINE_CAPE", capePath.UTF8String, 1);
-        }
-    } else {
-        NSData *sessionData = [NSJSONSerialization dataWithJSONObject:@{
-            @"name": auth.name, @"uuid": auth.uuid, @"access_token": auth.token, @"user_type": @"msa"
-        } options:0 error:nil];
-        if (![sessionData writeToFile:sessionPath options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nil] ||
-            ![files setAttributes:@{NSFilePosixPermissions: @0600} ofItemAtPath:sessionPath error:nil]) {
-            [files removeItemAtPath:sessionPath error:nil];
-            [self showLaunchError:@"无法建立正版游戏会话，请检查设备可用空间。"];
-            return;
-        }
-        setenv("HORIZON_SESSION_FILE", sessionPath.UTF8String, 1);
-        unsetenv("HORIZON_PLAYER_NAME");
-        NSDictionary *appearance = NCLRReadAppearance(auth.uuid);
-        NSString *skinPath = NCLRTextureCache(auth.uuid, @"skin.png");
-        NSString *capePath = NCLRTextureCache(auth.uuid, @"cape.png");
-        NSDictionary *skin = NCLRActiveTexture(appearance, @"skins");
-        if (skin && skinPath && [files fileExistsAtPath:skinPath]) {
-            setenv("HORIZON_OFFLINE_SKIN", skinPath.UTF8String, 1);
-            BOOL slim = [NCLRString(skin[@"variant"]).lowercaseString isEqualToString:@"slim"];
-            setenv("HORIZON_OFFLINE_SKIN_MODEL", slim ? "slim" : "classic", 1);
-        }
-        if (NCLRActiveTexture(appearance, @"capes") && capePath && [files fileExistsAtPath:capePath]) {
-            setenv("HORIZON_OFFLINE_CAPE", capePath.UTF8String, 1);
-        }
+        [self showLaunchError:@"无法建立正版游戏会话，请检查设备可用空间。"];
+        return;
+    }
+    setenv("HORIZON_SESSION_FILE", sessionPath.UTF8String, 1);
+    unsetenv("HORIZON_PLAYER_NAME");
+    NSDictionary *appearance = NCLRReadAppearance(auth.uuid);
+    NSString *skinPath = NCLRTextureCache(auth.uuid, @"skin.png");
+    NSString *capePath = NCLRTextureCache(auth.uuid, @"cape.png");
+    NSDictionary *skin = NCLRActiveTexture(appearance, @"skins");
+    if (skin && skinPath && [files fileExistsAtPath:skinPath]) {
+        setenv("HORIZON_OFFLINE_SKIN", skinPath.UTF8String, 1);
+        BOOL slim = [NCLRString(skin[@"variant"]).lowercaseString isEqualToString:@"slim"];
+        setenv("HORIZON_OFFLINE_SKIN_MODEL", slim ? "slim" : "classic", 1);
+    }
+    if (NCLRActiveTexture(appearance, @"capes") && capePath && [files fileExistsAtPath:capePath]) {
+        setenv("HORIZON_OFFLINE_CAPE", capePath.UTF8String, 1);
     }
     NSInteger screenLimit = self.view.window.screen.maximumFramesPerSecond;
     BOOL highRefresh = screenLimit >= 120 && !NSProcessInfo.processInfo.isLowPowerModeEnabled;
@@ -3713,7 +5330,17 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     }
     NCLRLog(@"engine start: resources=%@ display_hdr=%d refresh=%ld",
             resources.lastPathComponent, displayHDR, (long)screenLimit);
+    NSString *joinAddress = [FHMApi.shared joinAddress];
+    if (joinAddress.length > 0) {
+        setenv("HORIZON_QUICK_PLAY", joinAddress.UTF8String, 1);
+    } else {
+        unsetenv("HORIZON_QUICK_PLAY");
+    }
     int result = horizon_ios_run(resources.UTF8String, game.UTF8String);
+    unsetenv("HORIZON_QUICK_PLAY");
+    // 票据只有 180 秒有效期，每次进游戏都重新换票。
+    self.joinVerified = NO;
+    self.banChecked = NO;
     NCLRLog(@"engine returned %d", result);
     [[NCLRHardwareInput shared] stop];
     [NCLRGyro.shared stop];
@@ -3736,7 +5363,14 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self updateLaunchControlsAnimated:YES];
 }
 
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.endpointTimer invalidate];
+    self.endpointTimer = nil;
+}
+
 - (void)dealloc {
+    [self.endpointTimer invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -3771,8 +5405,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [super viewDidLoad];
     [self setupPage];
     [self.stack addArrangedSubview:[self headerWithTitle:@"版本"
-                                                subtitle:@"选择、创建和管理游戏配置"
-                                             actionTitle:@"添加版本" action:@selector(addVersion)]];
+                                                subtitle:@"繁花梦固定使用 Minecraft 26.3，只下载这一套资源"
+                                             actionTitle:nil action:nil]];
     NCLRStore *store = NCLRStore.shared;
     for (NCLRVersion *version in store.versions) {
         UIView *card = [self card];
@@ -3780,10 +5414,11 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
                                  detail:[NSString stringWithFormat:@"%@ · %@ · %@",
                                     version.gameVersion, version.loader,
                                     version.installed ? @"已安装" : @"仅配置"]];
-        NSString *selectTitle = [version.identifier isEqualToString:store.selectedVersion]
-            ? @"当前" : @"选择";
+        BOOL current = [version.identifier isEqualToString:store.selectedVersion];
+        NSString *selectTitle = current ? @"当前" : @"选择";
         UIButton *select = [self button:selectTitle
                                      action:@selector(selectTapped:) primary:NO];
+        select.enabled = !current;
         select.tag = [store.versions indexOfObject:version];
         [card addSubview:row];
         [card addSubview:select];
@@ -3847,7 +5482,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         prepare.hidden = NCLRResourcePreparer.shared.cancelRequested;
     }
 
-    UILabel *note = [self label:@"版本配置会保存在本机。实际下载、校验和游戏启动由游戏端完成；启动器不绑定引擎生命周期。"
+    UILabel *note = [self label:@"繁花梦固定使用 Minecraft 26.3。点“快速启动”时会自动校验并补齐资源，启动器不绑定引擎生命周期。"
                             size:10.0 weight:UIFontWeightRegular
                            color:NCLRColor(0.50, 0.50, 0.50, 1.0)];
     [self.stack addArrangedSubview:note];
@@ -3873,33 +5508,6 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [[NCLRResourcePreparer shared] cancel];
     self.prepareCard.hidden = YES;
     self.cancelPrepare.enabled = NO;
-}
-
-- (void)addVersion {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"添加版本"
-                                                                   message:@"创建本地配置。真实文件安装会由游戏端完成。"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"名称，例如 Fabric 26.3";
-    }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"游戏版本，例如 26.3";
-        field.text = @"26.3";
-    }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"加载器：Vanilla / Fabric / Forge / NeoForge";
-        field.text = @"Vanilla";
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"创建" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) {
-            NSString *name = alert.textFields[0].text;
-            NSString *game = alert.textFields[1].text;
-            NSString *loader = alert.textFields[2].text;
-            [NCLRStore.shared addVersionNamed:name game:game loader:loader];
-            if (self.onDataChanged) self.onDataChanged();
-        }]];
-    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)selectTapped:(UIButton *)sender {
@@ -4161,13 +5769,24 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 @end
 
 @interface NCLRAccountController : NCLRPageController <UIDocumentPickerDelegate>
+@property (nonatomic, strong) UILabel *statsTotalLabel;
+@property (nonatomic, strong) UILabel *statsWeekLabel;
+@property (nonatomic, strong) UILabel *statsTodayLabel;
+@property (nonatomic, strong) UILabel *statsFirstLabel;
+@property (nonatomic, strong) UIView *statsDot;
+@property (nonatomic, copy) NSString *statsUser;
+@property (nonatomic, assign) NSTimeInterval statsLoadedAt;
+@property (nonatomic, assign) NSInteger statsGeneration;
+@property (nonatomic, strong) NSTimer *statsTimer;
+@property (nonatomic, strong) UILabel *capeValueLabel;
+@property (nonatomic, weak) UIView *capeCard;
 @end
 
 @implementation NCLRAccountController
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self setupPage];
-    [self.stack addArrangedSubview:[self headerWithTitle:@"账号" subtitle:@"Microsoft / Minecraft 正版账号"
+    [self.stack addArrangedSubview:[self headerWithTitle:@"个人主页" subtitle:@"Microsoft / Minecraft 正版账号"
                                              actionTitle:nil action:nil]];
     NCLRAuth *auth = NCLRAuth.shared;
     BOOL premium = auth.token.length > 0;
@@ -4194,7 +5813,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
                             size:20.0 weight:UIFontWeightSemibold
                            color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
     NSString *detailText = auth.token.length > 0
-        ? @"Minecraft Services token 已保存在 Keychain"
+        ? @"Microsoft 正版"
         : @"未登录。登录后才能准备资源并启动游戏。";
     UILabel *detail = [self label:detailText
                              size:11.0 weight:UIFontWeightRegular
@@ -4228,22 +5847,170 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         [login.bottomAnchor constraintEqualToAnchor:account.bottomAnchor constant:-16.0],
     ]];
     [self.stack addArrangedSubview:account];
+    [self.stack addArrangedSubview:[self playtimeCard]];
     [self.stack addArrangedSubview:[self skinCard]];
+    [self.stack addArrangedSubview:[self capePanelView]];
+    [self refreshCapeLabel];
+}
+
+- (UIView *)playtimeCard {
+    UIView *card = [self card];
+    UILabel *title = [self eyebrow:@"游玩时间"];
+    UIView *dot = [[UIView alloc] init];
+    dot.translatesAutoresizingMaskIntoConstraints = NO;
+    dot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+    dot.layer.cornerRadius = 3.0;
+    [dot.widthAnchor constraintEqualToConstant:6.0].active = YES;
+    [dot.heightAnchor constraintEqualToConstant:6.0].active = YES;
+    UIStackView *titleRow = [[UIStackView alloc] initWithArrangedSubviews:@[title, dot]];
+    titleRow.axis = UILayoutConstraintAxisHorizontal;
+    titleRow.spacing = 8.0;
+    titleRow.alignment = UIStackViewAlignmentCenter;
+
+    UILabel *totalCaption = [self label:@"总计在线时间" size:11.0 weight:UIFontWeightRegular
+                                    color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    UILabel *total = [self label:@"—" size:30.0 weight:UIFontWeightSemibold
+                             color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+    total.adjustsFontSizeToFitWidth = YES;
+    total.minimumScaleFactor = 0.7;
+    total.numberOfLines = 1;
+    UILabel *week = [self label:@"暂无" size:12.0 weight:UIFontWeightRegular
+                            color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    UILabel *today = [self label:@"暂无" size:12.0 weight:UIFontWeightRegular
+                             color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    UILabel *firstJoin = [self label:@"暂无" size:12.0 weight:UIFontWeightRegular
+                                 color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+
+    UIStackView *columns = [[UIStackView alloc] init];
+    columns.axis = UILayoutConstraintAxisHorizontal;
+    columns.distribution = UIStackViewDistributionFillEqually;
+    columns.spacing = 12.0;
+    for (NSString *captionText in @[@"本周", @"今日", @"首次上线"]) {
+        UILabel *caption = [self label:captionText size:11.0 weight:UIFontWeightRegular
+                                    color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+        NSInteger index = [@[@"本周", @"今日", @"首次上线"] indexOfObject:captionText];
+        UILabel *value = index == 0 ? week : (index == 1 ? today : firstJoin);
+        UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[caption, value]];
+        column.axis = UILayoutConstraintAxisVertical;
+        column.spacing = 6.0;
+        [columns addArrangedSubview:column];
+    }
+
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:
+        @[titleRow, totalCaption, total, columns]];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 10.0;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
+        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14.0],
+    ]];
+
+    self.statsDot = dot;
+    self.statsTotalLabel = total;
+    self.statsWeekLabel = week;
+    self.statsTodayLabel = today;
+    self.statsFirstLabel = firstJoin;
+    [self refreshStatsForce:YES];
+    return card;
+}
+
+/// Win 版 ProfileView.Bind：登录后按 60 秒节流刷新，切换账号立刻重取。
+- (void)refreshStatsForce:(BOOL)force {
+    UILabel *total = self.statsTotalLabel;
+    if (total == nil) return;
+    NCLRAuth *auth = NCLRAuth.shared;
+    NSString *name = auth.token.length > 0 ? (auth.name ?: @"") : @"";
+    if (name.length == 0) {
+        self.statsUser = @"";
+        self.statsLoadedAt = 0;
+        self.statsGeneration += 1;
+        total.attributedText = FHMPlaytimeStatusText(@"未登录");
+        self.statsWeekLabel.text = @"—";
+        self.statsTodayLabel.text = @"—";
+        self.statsFirstLabel.text = @"—";
+        self.statsDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+        return;
+    }
+    BOOL userChanged = ![name isEqualToString:(self.statsUser ?: @"")];
+    if (userChanged) {
+        self.statsUser = name;
+        self.statsLoadedAt = 0;
+        self.statsGeneration += 1;
+        total.attributedText = FHMLoadingPlaytime();
+    }
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    if (!force && self.statsLoadedAt > 0 && now - self.statsLoadedAt < 60.0) return;
+    self.statsLoadedAt = now;
+    self.statsGeneration += 1;
+    NSInteger generation = self.statsGeneration;
+    __weak typeof(self) weakSelf = self;
+    [FHMApi.shared refreshPlayerStatsWithName:name completion:^(NSDictionary *stats) {
+        NCLRAccountController *strongSelf = weakSelf;
+        if (strongSelf == nil || generation != strongSelf.statsGeneration) return;
+        UILabel *totalLabel = strongSelf.statsTotalLabel;
+        if (stats == nil) {
+            strongSelf.statsDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+            totalLabel.attributedText = FHMPlaytimeStatusText(@"暂无数据");
+            strongSelf.statsWeekLabel.text = @"暂无";
+            strongSelf.statsTodayLabel.text = @"暂无";
+            strongSelf.statsFirstLabel.text = @"暂无";
+            return;
+        }
+        strongSelf.statsDot.backgroundColor = NCLRColor(0.29, 0.85, 0.35, 1.0);
+        long long seconds = 0;
+        id value = stats[@"playtimeSeconds"];
+        if ([value isKindOfClass:NSNumber.class]) seconds = [value longLongValue];
+        BOOL found = [stats[@"found"] isKindOfClass:NSNumber.class]
+            ? [stats[@"found"] boolValue] : YES;
+        if (found) {
+            totalLabel.attributedText = FHMAttributedPlaytime(seconds);
+        } else {
+            totalLabel.attributedText = FHMPlaytimeStatusText(@"暂无数据");
+            strongSelf.statsDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+        }
+        long long weekSeconds = [stats[@"weekSeconds"] isKindOfClass:NSNumber.class] ? [stats[@"weekSeconds"] longLongValue] : 0;
+        long long todaySeconds = [stats[@"todaySeconds"] isKindOfClass:NSNumber.class] ? [stats[@"todaySeconds"] longLongValue] : 0;
+        strongSelf.statsWeekLabel.text = found ? FHMProfileDuration(weekSeconds) : @"暂无";
+        strongSelf.statsTodayLabel.text = found ? FHMProfileDuration(todaySeconds) : @"暂无";
+        NSString *first = FHMString(stats[@"firstPlayed"]);
+        strongSelf.statsFirstLabel.text = first.length >= 10 ? [first substringToIndex:10] : @"暂无";
+    }];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshStatsForce:NO];
+    [self.statsTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.statsTimer = [NSTimer scheduledTimerWithTimeInterval:20.0
+                                                      repeats:YES
+                                                        block:^(NSTimer *timer) {
+        (void)timer;
+        [weakSelf refreshStatsForce:NO];
+    }];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.statsTimer invalidate];
+    self.statsTimer = nil;
 }
 
 - (UIView *)skinCard {
     NCLRAuth *auth = NCLRAuth.shared;
     BOOL premium = auth.token.length > 0;
-    NSDictionary *offline = auth.offlineProfile ?: NCLRActiveOfflineProfile();
-    BOOL available = premium || offline != nil;
+    BOOL available = premium;
     NSDictionary *skin = NCLRActiveSkin();
     UIView *card = [self card];
 
     UILabel *title = [self eyebrow:@"皮肤"];
     NSString *detailText = premium
         ? @"导入或选择皮肤后同步到 Microsoft 账号，其他玩家看到的就是它。"
-        : (available ? @"离线账号：皮肤只保存在本机，其他玩家看不到。"
-                     : @"登录正版账号或添加离线账号后才能设置皮肤。");
+        : @"登录 Microsoft 正版账号后才能导入和同步皮肤。";
     UILabel *detail = [self label:detailText size:11.0 weight:UIFontWeightRegular
                             color:NCLRColor(0.62, 0.62, 0.64, 1.0)];
     detail.numberOfLines = 0;
@@ -4283,7 +6050,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     UIButton *import = [self button:@"导入皮肤（64×64 或 64×32 PNG）"
                              action:@selector(importSkinTapped) primary:YES];
     import.enabled = available;
-    UIButton *apply = [self button:premium ? @"同步到 Microsoft 账号" : @"保存到本机账号"
+    UIButton *apply = [self button:@"同步到 Microsoft 账号"
                             action:@selector(applySkinTapped) primary:NO];
     apply.enabled = available && skin != nil;
 
@@ -4344,6 +6111,133 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     return card;
 }
 
+/// 对应 Win 版 ProfileView 的披风下拉：不显示披风 + 账号可用披风列表。
+- (UIView *)capePanelView {
+    NCLRAuth *auth = NCLRAuth.shared;
+    BOOL premium = auth.token.length > 0;
+    UIView *card = [self card];
+    UILabel *title = [self eyebrow:@"披风"];
+    UILabel *value = [self label:@"不显示披风" size:15.0 weight:UIFontWeightSemibold
+                           color:NCLRColor(0.95, 0.95, 0.95, 1.0)];
+    value.lineBreakMode = NSLineBreakByTruncatingTail;
+    UIButton *change = [self button:@"切换披风" action:@selector(capeTapped) primary:NO];
+    change.enabled = premium;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[value, change]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 12.0;
+    row.alignment = UIStackViewAlignmentCenter;
+    [value setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                           forAxis:UILayoutConstraintAxisHorizontal];
+    UILabel *detail = [self label:@"切换后同步到 Minecraft 账户，进入游戏生效。"
+                             size:11.0 weight:UIFontWeightRegular
+                            color:NCLRColor(0.62, 0.62, 0.64, 1.0)];
+    detail.numberOfLines = 0;
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:
+        @[title, row, detail]];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 8.0;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
+        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14.0],
+    ]];
+    self.capeValueLabel = value;
+    self.capeCard = card;
+    return card;
+}
+
+- (void)refreshCapeLabel {
+    if (self.capeValueLabel == nil) return;
+    NCLRAuth *auth = NCLRAuth.shared;
+    NSDictionary *appearance = auth.uuid.length > 0 ? NCLRReadAppearance(auth.uuid) : nil;
+    NSDictionary *cape = NCLRActiveTexture(appearance, @"capes");
+    NSString *name = NCLRString(cape[@"alias"]);
+    self.capeValueLabel.text = cape == nil ? @"不显示披风"
+        : (name.length > 0 ? name : @"Minecraft 披风");
+}
+
+- (void)capeTapped {
+    NCLRAuth *auth = NCLRAuth.shared;
+    if (auth.token.length == 0) {
+        [self showCapeMessage:@"请先在个人主页登录 Microsoft 正版账号，再选择披风。"];
+        return;
+    }
+    NSDictionary *appearance = NCLRReadAppearance(auth.uuid);
+    NSArray *capes = [appearance[@"capes"] isKindOfClass:NSArray.class]
+        ? appearance[@"capes"] : @[];
+    NSDictionary *active = NCLRActiveTexture(appearance, @"capes");
+    NSString *activeId = NCLRString(active[@"id"]);
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择披风"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:(active == nil ? @"不显示披风 ✓" : @"不显示披风")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        [self applyCapeIdentifier:@""];
+    }]];
+    for (NSDictionary *cape in capes) {
+        if (![cape isKindOfClass:NSDictionary.class]) continue;
+        NSString *identifier = NCLRString(cape[@"id"]);
+        if (identifier.length == 0) continue;
+        NSString *alias = NCLRString(cape[@"alias"]);
+        NSString *name = alias.length > 0 ? alias : @"Minecraft 披风";
+        if ([identifier isEqualToString:(activeId ?: @"")]) {
+            name = [name stringByAppendingString:@" ✓"];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) {
+            [self applyCapeIdentifier:identifier];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.capeValueLabel;
+    sheet.popoverPresentationController.sourceRect = self.capeValueLabel.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)applyCapeIdentifier:(NSString *)identifier {
+    NCLRAuth *auth = NCLRAuth.shared;
+    __weak typeof(self) weakSelf = self;
+    [auth setCape:identifier completion:^(NSString *error) {
+        NCLRAccountController *strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        if (error.length > 0) {
+            [strongSelf showCapeMessage:error];
+            return;
+        }
+        [strongSelf refreshCapeLabel];
+        // 进游戏用的是本地缓存贴图，换披风后同步刷新，避免还穿着旧披风。
+        NSDictionary *appearance = NCLRReadAppearance(auth.uuid);
+        NSDictionary *cape = NCLRActiveTexture(appearance, @"capes");
+        NSString *path = NCLRTextureCache(auth.uuid, @"cape.png");
+        if (cape != nil && path.length > 0) {
+            NCLRFetchTexture(cape, ^(UIImage *image) {
+                if (image != nil) {
+                    [UIImagePNGRepresentation(image) writeToFile:path atomically:YES];
+                }
+            });
+        } else if (cape == nil && path.length > 0) {
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+        }
+        NSDictionary *now = NCLRActiveTexture(appearance, @"capes");
+        NSString *alias = NCLRString(now[@"alias"]);
+        [strongSelf showCapeMessage:(now == nil ? @"已隐藏披风"
+            : [NSString stringWithFormat:@"已切换披风：%@",
+                alias.length > 0 ? alias : @"Minecraft 披风"])];
+    }];
+}
+
+- (void)showCapeMessage:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"披风"
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)skinThumbTapped:(UIButton *)sender {
     NSString *identifier = sender.accessibilityIdentifier;
     if (identifier.length == 0) return;
@@ -4380,23 +6274,21 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
         [self showSkinMessage:@"先导入一个皮肤再应用。"];
         return;
     }
-    if (auth.token.length > 0) {
-        [auth uploadSkinData:png variant:(NCLRSkinIsSlim(skin) ? @"slim" : @"classic")
-                  completion:^(NSString *error) {
-            if (error.length > 0) {
-                [self showSkinMessage:error];
-                return;
-            }
-            NCLRCacheSkinForPremium(auth.uuid, skin);
-            [self showSkinMessage:@"已同步到 Microsoft 账号。"];
-        }];
+    if (auth.token.length == 0) {
+        [self showSkinMessage:@"请先在个人主页登录 Microsoft 正版账号，再同步皮肤。"];
         return;
     }
-    if (NCLRApplySkinToOfflineProfile(skin)) {
-        [self showSkinMessage:@"已保存到本机账号。"];
-    } else {
-        [self showSkinMessage:@"没有可用的离线账号，无法保存皮肤。"];
-    }
+    [auth uploadSkinData:png variant:(NCLRSkinIsSlim(skin) ? @"slim" : @"classic")
+              completion:^(NSString *error) {
+        if (error.length > 0) {
+            [self showSkinMessage:error];
+            return;
+        }
+        NCLRCacheSkinForPremium(auth.uuid, skin);
+        // 同步完成后再拉一次档案，披风/皮肤状态与微软侧保持一致。
+        [auth refreshAppearance:^(NSDictionary *profile) { (void)profile; }];
+        [self showSkinMessage:@"已同步到 Microsoft 账号。"];
+    }];
 }
 
 - (void)showSkinMessage:(NSString *)message {
@@ -4539,6 +6431,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     if (NCLRStore.shared.clientId.length == 0) {
         NCLRStore.shared.clientId = kNCLRDefaultClientID;
     }
+    NCLRAuth.shared.clientId = NCLRStore.shared.clientId;
     __weak typeof(self) weakSelf = self;
     [self showLoginProgress];
     NCLRAuth.shared.progressHandler = ^(CGFloat fraction, NSString *status) {
@@ -4718,7 +6611,7 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self setupPage];
-    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、下载与关于"
+    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、下载、更新日志与关于"
                                              actionTitle:nil action:nil]];
 
     UIView *theme = [self card];
@@ -4782,6 +6675,8 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     ]];
     [self.stack addArrangedSubview:downloads];
 
+    [self.stack addArrangedSubview:[self changelogCard]];
+
     UIView *motion = [self card];
     UILabel *motionTitle = [self eyebrow:@"界面动效"];
     UILabel *motionText = [self label:@"开启后，切换页面时使用动态高斯模糊过渡；关闭后保留轻量滑动动画，以降低图形渲染开销。"
@@ -4824,7 +6719,11 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
 
     UIView *about = [self card];
     UILabel *aboutTitle = [self eyebrow:@"关于"];
-    UILabel *aboutText = [self label:@"NCLR Launcher · 正式版\n作者 ZRXMAXLNX、可心\nMinecraft 是 Mojang / Microsoft 的产品；本项目不是官方产品。"
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"—";
+    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"—";
+    UILabel *aboutText = [self label:[NSString stringWithFormat:
+        @"繁花梦启动器 · iOS 版\n版本 %@（Build %@）\n基于 NCLR（作者 ZRXMAXLNX、可心）\nMinecraft 是 Mojang / Microsoft 的产品；本项目不是官方产品。",
+        version, build]
                                   size:11.0 weight:UIFontWeightRegular
                                  color:NCLRColor(0.65, 0.65, 0.65, 1.0)];
     UIStackView *aboutStack = [[UIStackView alloc] initWithArrangedSubviews:@[aboutTitle, aboutText]];
@@ -4840,6 +6739,15 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     ]];
     [self.stack addArrangedSubview:about];
 
+    // 与 Win 版关于页相同的两个入口，正文在官网页面上维护，避免两端协议文案漂移。
+    UIButton *terms = [self button:@"用户协议" action:@selector(openTerms) primary:NO];
+    UIButton *privacy = [self button:@"隐私政策" action:@selector(openPrivacy) primary:NO];
+    UIStackView *legal = [[UIStackView alloc] initWithArrangedSubviews:@[terms, privacy]];
+    legal.axis = UILayoutConstraintAxisHorizontal;
+    legal.spacing = 10.0;
+    legal.distribution = UIStackViewDistributionFillEqually;
+    [self.stack addArrangedSubview:legal];
+
     UIButton *keymap = [self button:@"触控界面" action:@selector(openKeymap) primary:NO];
     [self.stack addArrangedSubview:keymap];
 
@@ -4848,6 +6756,113 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [clear setTitleColor:[UIColor colorWithRed:0.75 green:0.12 blue:0.12 alpha:1.0]
                 forState:UIControlStateNormal];
     [self.stack addArrangedSubview:clear];
+}
+
+- (UIView *)changelogCard {
+    UIView *card = [self card];
+    UILabel *title = [self eyebrow:@"繁花更新日志"];
+    UILabel *subtitle = [self label:@"与 Win 版共用 /api/config 的更新日志"
+                                 size:11.0 weight:UIFontWeightRegular
+                                color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    UIStackView *timeline = [[UIStackView alloc] init];
+    timeline.axis = UILayoutConstraintAxisVertical;
+    timeline.spacing = 14.0;
+    timeline.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[title, subtitle, timeline]];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 8.0;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
+        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14.0],
+    ]];
+    [self renderChangelogInto:timeline];
+    [FHMApi.shared refreshConfig:^(BOOL ok) {
+        if (ok) [self renderChangelogInto:timeline];
+    }];
+    return card;
+}
+
+- (void)renderChangelogInto:(UIStackView *)timeline {
+    for (UIView *view in timeline.arrangedSubviews.copy) {
+        [timeline removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    NSArray *releases = FHMApi.shared.changelogReleases;
+    if (releases.count == 0) {
+        [timeline addArrangedSubview:[self label:@"暂时没有更新日志"
+                                             size:11.5 weight:UIFontWeightRegular
+                                            color:NCLRColor(0.58, 0.58, 0.58, 1.0)]];
+        return;
+    }
+    for (id item in releases) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *release = item;
+        NSString *version = FHMString(release[@"version"]);
+        if (version.length == 0) continue;
+        NSString *date = FHMString(release[@"date"]);
+        UILabel *versionLabel = [self label:version size:15.0 weight:UIFontWeightSemibold
+                                       color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+        UILabel *dateLabel = [self label:(date.length > 0 ? date : @"初始部署")
+                                      size:11.5 weight:UIFontWeightRegular
+                                     color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+        UIStackView *head = [[UIStackView alloc] initWithArrangedSubviews:@[versionLabel, dateLabel]];
+        head.axis = UILayoutConstraintAxisHorizontal;
+        head.spacing = 10.0;
+        head.alignment = UIStackViewAlignmentCenter;
+
+        id currentValue = release[@"current"];
+        BOOL current = [currentValue isKindOfClass:NSNumber.class] && [currentValue boolValue];
+        NSString *labelText = FHMString(release[@"label"]);
+        if (!current && [labelText containsString:@"当前"]) current = YES;
+        if (current) {
+            UILabel *badge = [self label:@"当前" size:10.5 weight:UIFontWeightSemibold
+                                     color:NCLRColor(0.29, 0.85, 0.35, 1.0)];
+            badge.textAlignment = NSTextAlignmentCenter;
+            badge.backgroundColor = [NCLRColor(0.29, 0.85, 0.35, 1.0) colorWithAlphaComponent:0.14];
+            badge.layer.cornerRadius = 5.0;
+            badge.clipsToBounds = YES;
+            [badge.widthAnchor constraintEqualToConstant:36.0].active = YES;
+            [badge.heightAnchor constraintEqualToConstant:18.0].active = YES;
+            [head addArrangedSubview:badge];
+        }
+
+        UIStackView *releaseStack = [[UIStackView alloc] init];
+        releaseStack.axis = UILayoutConstraintAxisVertical;
+        releaseStack.spacing = 7.0;
+        [releaseStack addArrangedSubview:head];
+        id items = release[@"items"];
+        if ([items isKindOfClass:NSArray.class]) {
+            for (id entry in items) {
+                if (![entry isKindOfClass:NSDictionary.class]) continue;
+                NSDictionary *log = entry;
+                NSString *text = FHMString(log[@"text"]);
+                if (text.length == 0) continue;
+                NSString *type = FHMString(log[@"type"]).lowercaseString;
+                NSString *tagText = [type isEqualToString:@"add"] ? @"新增"
+                    : ([type isEqualToString:@"fix"] ? @"修复" : @"调整");
+                UIColor *tagColor = [type isEqualToString:@"add"]
+                    ? NCLRColor(0.29, 0.85, 0.35, 1.0)
+                    : ([type isEqualToString:@"fix"] ? NCLRColor(0.95, 0.62, 0.25, 1.0)
+                                                     : NCLRColor(0.62, 0.62, 0.68, 1.0));
+                UILabel *tag = [self label:[NSString stringWithFormat:@"[%@]", tagText]
+                                       size:10.5 weight:UIFontWeightSemibold color:tagColor];
+                UILabel *body = [self label:text size:12.0 weight:UIFontWeightRegular
+                                        color:NCLRColor(0.78, 0.78, 0.78, 1.0)];
+                body.numberOfLines = 0;
+                UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[tag, body]];
+                row.axis = UILayoutConstraintAxisHorizontal;
+                row.spacing = 8.0;
+                row.alignment = UIStackViewAlignmentCenter;
+                [tag.widthAnchor constraintGreaterThanOrEqualToConstant:36.0].active = YES;
+                [releaseStack addArrangedSubview:row];
+            }
+        }
+        [timeline addArrangedSubview:releaseStack];
+    }
 }
 
 - (void)pageBlurChanged:(UISwitch *)sender {
@@ -4886,9 +6901,40 @@ static NSArray<SCNMaterial *> *NCLRPlayerMaterials(UIImage *atlas, NSInteger u, 
     [self presentViewController:controller animated:YES completion:nil];
 }
 
+- (void)openTerms {
+    [self openLegalURL:@"https://mc.mcfhm.cn/terms.html" title:@"用户协议"];
+}
+
+- (void)openPrivacy {
+    [self openLegalURL:@"https://mc.mcfhm.cn/privacy.html" title:@"隐私政策"];
+}
+
+- (void)openLegalURL:(NSString *)urlString title:(NSString *)title {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url == nil) {
+        [self showLegalError:title];
+        return;
+    }
+    [[UIApplication sharedApplication] openURL:url options:@{}
+        completionHandler:^(BOOL success) {
+        if (success) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showLegalError:title];
+        });
+    }];
+}
+
+- (void)showLegalError:(NSString *)title {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:@"无法打开该页面，请检查网络后重试。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)clearData {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"清除本地数据"
-                                                                   message:@"会删除启动器配置、版本配置和模组文件，且不可恢复。"
+                                                                   message:@"会删除启动器配置、版本记录和模组文件，且不可恢复。游戏资源请到首页重新校验。"
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"清除" style:UIAlertActionStyleDestructive
@@ -6390,7 +8436,7 @@ static NSString *NCLRSHA1Hex(NSData *data) {
 // stopping at the first suspension. Each task carries its destination and
 // SHA-1 in its task description: that survives a relaunch, and the delegate
 // can finish a file without the waiting code that asked for it.
-static NSString *const NCLRBackgroundSessionIdentifier = @"dev.zrxmaxlnx.nclr.resources";
+static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.resources";
 
 @interface NCLRBackgroundDownloads : NSObject <NSURLSessionDownloadDelegate>
 @property (atomic, assign) BOOL cancelled;
@@ -6569,7 +8615,7 @@ didCompleteWithError:(NSError *)error {
 }
 - (instancetype)init {
     self = [super init];
-    if (self) _queue = dispatch_queue_create("dev.zrxmaxlnx.nclr.prepare", DISPATCH_QUEUE_SERIAL);
+    if (self) _queue = dispatch_queue_create("cn.mcfhm.launcher.prepare", DISPATCH_QUEUE_SERIAL);
     return self;
 }
 - (void)cancel {
@@ -7431,7 +9477,7 @@ static CIContext *NCLRTransitionCIContext(void) {
     BOOL premium = auth.token.length > 0;
     NSString *name = premium ? (auth.name.length ? auth.name : @"正版用户") : @"未登录";
     [self.sidebarController updateAccountWithName:name
-                                          detail:@"Microsoft 账号"
+                                          detail:(premium ? @"Microsoft 正版" : @"未登录")
                                        avatarURL:auth.avatarURL];
 }
 @end

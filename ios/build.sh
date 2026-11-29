@@ -9,8 +9,8 @@
 #   CARGO_TARGET_DIR  cargo target directory (default: $HORIZON_DIR/target)
 #   APP_NAME          app/executable name (default: NCLR)
 #   MAIN_SOURCE       Objective-C entry source (default: $ROOT/ios/main_l1.m)
-#   BUNDLE_ID         CFBundleIdentifier (default: dev.zrxmaxlnx.nclr)
-#   DISPLAY_NAME      Home-screen name (default: NCLR)
+#   BUNDLE_ID         CFBundleIdentifier (default: cn.mcfhm.launcher)
+#   DISPLAY_NAME      Home-screen name (default: 繁花梦)
 #   IPA_NAME          output IPA name (default: ${APP_NAME}-dev-unsigned.ipa)
 #   BUILD_DIR         app build directory (default: $ROOT/build)
 #   DIST_DIR          IPA output directory (default: $ROOT/dist)
@@ -31,8 +31,8 @@ BUILD_NUMBER="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
 PROFILE="${PROFILE:-release}"
 APP_NAME="${APP_NAME:-NCLR}"
 MAIN_SOURCE="${MAIN_SOURCE:-$ROOT/ios/main_l1.m}"
-BUNDLE_ID="${BUNDLE_ID:-dev.zrxmaxlnx.nclr}"
-DISPLAY_NAME="${DISPLAY_NAME:-NCLR}"
+BUNDLE_ID="${BUNDLE_ID:-cn.mcfhm.launcher}"
+DISPLAY_NAME="${DISPLAY_NAME:-繁花梦}"
 IPA_NAME="${IPA_NAME:-${APP_NAME}-dev-unsigned.ipa}"
 SHIP_BUNDLE="${SHIP_BUNDLE-}"
 INFO_PLIST="${INFO_PLIST:-$ROOT/ios/Info.plist}"
@@ -90,6 +90,10 @@ cp "$INFO_PLIST" "$APP/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MinimumOSVersion $IPHONEOS_DEPLOYMENT_TARGET" "$APP/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleSupportedPlatforms:0 $BUNDLE_PLATFORM" "$APP/Info.plist"
 
+if [ -f "$ROOT/ios/Agreement.txt" ]; then
+    cp "$ROOT/ios/Agreement.txt" "$APP/Agreement.txt"
+fi
+
 # The engine app looks for a prepared resource tree in its bundle. It stays
 # empty in the development package: Mojang assets are never bundled.
 mkdir -p "$APP/horizon-client/26.3"
@@ -99,7 +103,7 @@ if [ -n "${RESOURCE_DIR:-}" ]; then
     cp -R "$RESOURCE_DIR/"* "$APP/horizon-client/26.3/"
 fi
 
-# Compile the native Icon Composer app icon before signing.
+# Compile the shared AppIcon asset catalog before signing.
 bash "$ROOT/ios/compile-app-icon.sh" "$APP" "$OUT" "$ICON_DIR"
 
 # The shipped table bundle sits at the app root, where the shell looks it up by

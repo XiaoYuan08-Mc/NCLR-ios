@@ -6,8 +6,8 @@ set -euxo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="${APP_NAME:-NCLR}"
-DISPLAY_NAME="${DISPLAY_NAME:-NCLR}"
-BUNDLE_ID="${BUNDLE_ID:-dev.zrxmaxlnx.nclr}"
+DISPLAY_NAME="${DISPLAY_NAME:-繁花梦}"
+BUNDLE_ID="${BUNDLE_ID:-cn.mcfhm.launcher}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
 IPA_NAME="${IPA_NAME:-NCLR-Launcher-unsigned.ipa}"
 MAIN_SOURCE="${MAIN_SOURCE:-$ROOT/ios/main_launcher_only.m}"

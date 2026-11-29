@@ -80,7 +80,7 @@ private struct NCLRSidebarPalette {
 
 private struct NCLRSidebarAccount: Equatable {
     var name = "未登录"
-    var detail = "Microsoft 账号"
+    var detail = "未登录"
     var avatarURL: URL?
 }
 
@@ -187,7 +187,7 @@ private struct NCLRSidebarView: View {
                         .resizable()
                         .scaledToFit()
                 } else {
-                    Text("N")
+                    Text("繁")
                         .font(.title2.bold())
                         .foregroundStyle(palette.accent)
                 }
@@ -196,10 +196,10 @@ private struct NCLRSidebarView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("NCLR")
+                Text("繁花梦")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(palette.selectedForeground)
-                Text("LAUNCHER")
+                Text("FHM LAUNCHER")
                     .font(.system(size: 8, weight: .bold))
                     .tracking(2)
                     .foregroundStyle(palette.foreground)
@@ -207,7 +207,7 @@ private struct NCLRSidebarView: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("NCLR Launcher")
+        .accessibilityLabel("繁花梦启动器")
     }
 
     private func navigationButton(for page: Int) -> some View {
