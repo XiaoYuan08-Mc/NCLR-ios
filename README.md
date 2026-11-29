@@ -113,6 +113,17 @@ NCLR 发布的是未签名开发构建，应用需要由使用者使用自己的
 
 安装包只包含 NCLR 项目代码，不包含 Minecraft 游戏文件。首次准备版本时，应用会从官方服务下载所需内容。
 
+需要企业证书直接分发时，不必先出 ad-hoc 包再重签，构建时传证书即可：
+
+```bash
+CODE_SIGN_IDENTITY="iPhone Distribution: 公司名 (TEAMID)" \
+PROVISIONING_PROFILE="$PWD/enterprise.mobileprovision" \
+ENTITLEMENTS="$PWD/app.entitlements" \
+HORIZON_DIR="$PWD/.local/horizon" PROFILE=release bash scripts/build-launcher.sh
+```
+
+`ENTITLEMENTS` 可省略；`BUNDLE_ID` 必须与描述文件里的 App ID 匹配。企业签只改变分发方式，不会解锁 JIT——iOS 上第三方 App 一律不能申请可执行内存，wasm 模组始终走 wasmtime 的 pulley 解释器。
+
 ## 从源码构建
 
 构建环境需要 macOS、Xcode、Rust 1.100 工具链以及 iOS 编译目标。

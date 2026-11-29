@@ -129,12 +129,38 @@ if [ -n "${WASM_STD:-}" ]; then
     ls -lh "$APP/horizon-wasm-std.wasm"
 fi
 
-# Ad-hoc signature only: the IPA stays re-signable by Sideloadly/AltStore.
 if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
     nclr_embed_swift_runtime "$APP" "$APP_NAME"
 fi
-codesign --force --sign - --timestamp=none "$APP/$APP_NAME"
-codesign --force --sign - --timestamp=none "$APP"
+
+# 签名：默认 ad-hoc（任何人都能用自己的证书重签）；要用企业证书直接分发，就传
+#   CODE_SIGN_IDENTITY="iPhone Distribution: XXX (TEAMID)"
+#   PROVISIONING_PROFILE=/path/to/enterprise.mobileprovision
+#   ENTITLEMENTS=/path/to/app.entitlements（可选）
+# 企业签给的是分发渠道，不会带来 JIT 能力——iOS 上第三方 App 一律不能 JIT，
+# wasm 模组仍旧走 pulley 解释器。
+CODE_SIGN_IDENTITY="${CODE_SIGN_IDENTITY:--}"
+ENTITLEMENTS="${ENTITLEMENTS:-}"
+PROVISIONING_PROFILE="${PROVISIONING_PROFILE:-}"
+
+if [ -n "$PROVISIONING_PROFILE" ]; then
+    test -f "$PROVISIONING_PROFILE"
+    cp "$PROVISIONING_PROFILE" "$APP/embedded.mobileprovision"
+fi
+
+SIGN_ARGS=(--force --sign "$CODE_SIGN_IDENTITY" --timestamp=none)
+if [ "$CODE_SIGN_IDENTITY" != "-" ] && [ -n "$ENTITLEMENTS" ]; then
+    test -f "$ENTITLEMENTS"
+    SIGN_ARGS+=(--entitlements "$ENTITLEMENTS")
+fi
+# 顺序照 Apple 的要求：先 Frameworks 里的 dylib，再主可执行文件，最后整个 bundle。
+for framework_lib in "$APP/Frameworks/"*.dylib; do
+    [ -f "$framework_lib" ] || continue
+    codesign "${SIGN_ARGS[@]}" "$framework_lib"
+done
+codesign "${SIGN_ARGS[@]}" "$APP/$APP_NAME"
+codesign "${SIGN_ARGS[@]}" "$APP"
+echo "signed with: $CODE_SIGN_IDENTITY"
 
 mkdir -p "$OUT/Payload"
 cp -R "$APP" "$OUT/Payload/"

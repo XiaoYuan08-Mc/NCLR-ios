@@ -28,6 +28,13 @@ xcrun otool -l "$EXECUTABLE" > "$UPLOAD/load-commands.txt"
 xcrun otool -L "$EXECUTABLE" > "$UPLOAD/libraries.txt"
 xcrun nm -m -U "$EXECUTABLE" > "$UPLOAD/symbols.txt"
 
+# 无 JIT 承诺：iOS 不允许第三方 App 申请可执行内存，二进制不该引用任何 JIT 辅助
+# 符号。wasm 模组在 iOS 上走 wasmtime 的 pulley 解释器，不需要这些。
+if grep -Eq '_pthread_jit_write_protect_np|_MAP_JIT' "$UPLOAD/symbols.txt"; then
+    echo "executable references JIT helpers, which iOS cannot grant" >&2
+    exit 1
+fi
+
 python3 - "$APP/Info.plist" "$UPLOAD/load-commands.txt" "$SDK_NAME" <<'PY'
 import plistlib
 import re
