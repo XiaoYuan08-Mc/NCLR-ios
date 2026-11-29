@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
@@ -22,18 +24,41 @@
     <array>
         <string>iPhoneOS</string>
     </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>cn.mcfhm.launcher</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>nclr</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>DTPlatformName</key>
     <string>iphoneos</string>
     <key>DTSDKName</key>
     <string>iphoneos</string>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>nclr-game</string>
+    </array>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
     <key>MinimumOSVersion</key>
     <string>15.0</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_minecraft._tcp</string>
+    </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>用于发现同一网络上的 Minecraft 游戏和向局域网开放你的世界。</string>
+    <key>NSMotionUsageDescription</key>
+    <string>启用陀螺仪后，使用设备旋转控制游戏视角。</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

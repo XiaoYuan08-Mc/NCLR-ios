@@ -4649,12 +4649,12 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     stats.distribution = UIStackViewDistributionFillEqually;
     stats.translatesAutoresizingMaskIntoConstraints = NO;
     NSArray *statTitles = @[@"在线玩家", @"全服累计游玩", @"服务器延迟"];
-    for (NSInteger i = 0; i < statTitles.count; i++) {
+    for (NSUInteger i = 0; i < statTitles.count; i++) {
         UILabel *value = [self label:@"—" size:30.0 weight:UIFontWeightSemibold
                                 color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
         value.adjustsFontSizeToFitWidth = YES;
         value.minimumScaleFactor = 0.7;
-        UIView *valueRow = value;
+        UIView *valueRow = nil;
         UILabel *unit = nil;
         if (i == 0) {
             unit = [self label:@"/ —" size:12.0 weight:UIFontWeightRegular
@@ -4722,8 +4722,18 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     [self applyWorlds];
     [self refreshServerInfo];
     [self updateLaunchControlsAnimated:NO];
-    self.endpointTimer = [NSTimer scheduledTimerWithTimeInterval:20.0 target:self
-        selector:@selector(pollServer:) userInfo:nil repeats:YES];
+    // 用 block + 弱引用：target:self 的写法会让计时器强引用控制器，页面切走后
+    // 控制器不释放，20 秒一轮的轮询会一直跑在后台。self 没了就把计时器停掉。
+    __weak typeof(self) weakSelf = self;
+    self.endpointTimer = [NSTimer scheduledTimerWithTimeInterval:20.0 repeats:YES
+                                                          block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf pollServer:timer];
+    }];
 }
 
 - (UIView *)changelogCard {
@@ -4890,7 +4900,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [container addSubview:row];
     UILabel *previous = nil;
-    for (NSInteger i = 0; i < values.count && i < 7; i++) {
+    for (NSUInteger i = 0; i < values.count && i < 7; i++) {
         NSString *text = [values[i] isKindOfClass:NSString.class] ? values[i] : @"—";
         UIColor *color = i == 0 ? NCLRColor(1.0, 1.0, 1.0, 1.0)
             : ([text isEqualToString:@"—"] ? NCLRColor(0.48, 0.48, 0.48, 1.0)
@@ -7877,7 +7887,6 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
                                                               weight:UIFontWeightBold];
         BOOL move = [key isEqualToString:@"move"];
         BOOL hidden = [NCLRKeymap.shared isHidden:key];
-        BOOL selected = [key isEqualToString:self.selectedKey];
         button.alpha = 1.0;
         UIColor *keyInk = hidden || move ? NCLRColor(0.95, 0.95, 0.95, 1.0)
             : NCLRDarkMode ? UIColor.blackColor : UIColor.whiteColor;

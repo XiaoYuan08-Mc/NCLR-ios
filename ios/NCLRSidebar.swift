@@ -149,7 +149,10 @@ private struct NCLRSidebarView: View {
                     .padding(.horizontal, 10)
                 }
                 .onAppear {
-                    scroll.scrollTo(state.selectedPage)
+                    // 账号页（索引 3）不在这三项里，越界时让 ScrollViewReader 什么都别做。
+                    if items.indices.contains(state.selectedPage) {
+                        scroll.scrollTo(state.selectedPage)
+                    }
                 }
                 .onChange(of: state.selectedPage) { page in
                     if items.indices.contains(page) {
