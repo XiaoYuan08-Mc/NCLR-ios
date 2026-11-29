@@ -8489,6 +8489,8 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
 @interface NCLRBackgroundDownloads : NSObject <NSURLSessionDownloadDelegate>
 @property (atomic, assign) BOOL cancelled;
 @property (nonatomic, strong) NSURLSession *session;
+/// 前台用的普通会话。后台会话要经过 nsurlsessiond 排队，小文件会被压到几条连接。
+@property (nonatomic, strong) NSURLSession *fastSession;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, void (^)(NSData *, NSString *)> *waiters;
 @property (nonatomic, copy) void (^backgroundCompletion)(void);
 + (instancetype)shared;
@@ -8501,7 +8503,9 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
 - (void)handleEventsForBackgroundURLSession:(void (^)(void))completionHandler;
 @end
 
-@implementation NCLRBackgroundDownloads
+@implementation NCLRBackgroundDownloads {
+    NSInteger _fastSessionLimit;
+}
 + (instancetype)shared {
     static NCLRBackgroundDownloads *downloads = nil;
     static dispatch_once_t once;
@@ -8525,8 +8529,30 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
         _session = [NSURLSession sessionWithConfiguration:configuration
                                                  delegate:self
                                             delegateQueue:nil];
+
     }
     return self;
+}
+
+// 前台会话的连接上限要跟着设置里的并发数走，玩家改了滑杆下次准备就生效。
+- (NSURLSession *)fastSessionForCurrentConcurrency {
+    NSInteger limit = NCLRResourceDownloadConcurrency();
+    @synchronized (self) {
+        if (_fastSession == nil || _fastSessionLimit != limit) {
+            [_fastSession finishTasksAndInvalidate];
+            NSURLSessionConfiguration *fast = [NSURLSessionConfiguration defaultSessionConfiguration];
+            fast.URLCache = nil;
+            fast.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+            fast.timeoutIntervalForRequest = 20.0;
+            fast.timeoutIntervalForResource = 300.0;
+            fast.HTTPMaximumConnectionsPerHost = limit;
+            _fastSession = [NSURLSession sessionWithConfiguration:fast
+                                                         delegate:self
+                                                    delegateQueue:nil];
+            _fastSessionLimit = limit;
+        }
+        return _fastSession;
+    }
 }
 
 - (NSData *)downloadURL:(NSURL *)url
@@ -8542,26 +8568,40 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
         if (error) *error = @"下载地址无效";
         return nil;
     }
-    NSDictionary *info = @{ @"path": path ?: @"", @"sha1": sha1 ?: @"" };
-    NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
-    NSString *description = infoData ? [[NSString alloc] initWithData:infoData
-                                                             encoding:NSUTF8StringEncoding] : nil;
     NSString *failure = @"无响应";
+    // 单次尝试最多等 45 秒。这段以前没有超时：后台会话一旦被系统挂起，等信号的
+    // 循环就永远转下去，外面 waitUntilAllOperationsAreFinished 跟着死等，表现就是
+    // 进度条卡住不动。超时后取消任务，交给下一次尝试。
+    const NSTimeInterval attemptTimeout = 45.0;
     for (int attempt = 0; attempt < 3; attempt++) {
         if (self.cancelled) break;
         __block NSData *result = nil;
         __block NSString *attemptError = nil;
         dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        NSURLSessionDownloadTask *task = [self.session downloadTaskWithURL:url];
+        // 每次尝试用独立 token，上一次被取消的任务晚到的回调不会撞上新的等待者。
+        NSString *token = NSUUID.UUID.UUIDString;
+        NSDictionary *info = @{ @"path": path ?: @"", @"sha1": sha1 ?: @"", @"id": token };
+        NSData *infoData = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
+        NSString *description = infoData
+            ? [[NSString alloc] initWithData:infoData encoding:NSUTF8StringEncoding] : token;
+
+        // 前台用普通会话：后台会话所有任务都要经过 nsurlsessiond 排队，几千个小
+        // 文件会被压到只剩几条连接在动，并发调到 64 也不会更快，反而更容易卡住。
+        NSURLSession *session = self.session;
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+            session = [self fastSessionForCurrentConcurrency];
+        }
+        NSURLSessionDownloadTask *task = [session downloadTaskWithURL:url];
         task.taskDescription = description;
         @synchronized (self.waiters) {
-            self.waiters[description ?: @""] = ^(NSData *data, NSString *problem) {
+            self.waiters[token] = ^(NSData *data, NSString *problem) {
                 result = data;
                 attemptError = problem;
                 dispatch_semaphore_signal(finished);
             };
         }
         [task resume];
+        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + attemptTimeout;
         while (dispatch_semaphore_wait(finished,
                 dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC))) {
             if (received) received((unsigned long long)MAX(0, task.countOfBytesReceived));
@@ -8569,9 +8609,14 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
                 [task cancel];
                 break;
             }
+            if (NSProcessInfo.processInfo.systemUptime > deadline) {
+                [task cancel];
+                attemptError = @"等待响应超时";
+                break;
+            }
         }
         @synchronized (self.waiters) {
-            [self.waiters removeObjectForKey:description ?: @""];
+            [self.waiters removeObjectForKey:token];
         }
         if (result != nil) return result;
         if (attemptError.length) failure = attemptError;
@@ -8584,12 +8629,15 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
 
 - (void)cancel {
     self.cancelled = YES;
-    [self.session getTasksWithCompletionHandler:
-        ^(NSArray<NSURLSessionDataTask *> *dataTasks,
-          NSArray<NSURLSessionUploadTask *> *uploadTasks,
-          NSArray<NSURLSessionDownloadTask *> *downloadTasks) {
-        for (NSURLSessionTask *task in downloadTasks) [task cancel];
-    }];
+    NSArray<NSURLSession *> *sessions = self.fastSession ? @[self.session, self.fastSession] : @[self.session];
+    for (NSURLSession *session in sessions) {
+        [session getTasksWithCompletionHandler:
+            ^(NSArray<NSURLSessionDataTask *> *dataTasks,
+              NSArray<NSURLSessionUploadTask *> *uploadTasks,
+              NSArray<NSURLSessionDownloadTask *> *downloadTasks) {
+            for (NSURLSessionTask *task in downloadTasks) [task cancel];
+        }];
+    }
 }
 
 - (void)handleEventsForBackgroundURLSession:(void (^)(void))completionHandler {
@@ -8622,10 +8670,12 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
             problem = @"无法写入下载文件";
         }
     }
+    NSString *token = NCLRString(info[@"id"]);
+    if (token.length == 0) token = description ?: @"";
     @synchronized (self.waiters) {
-        void (^waiter)(NSData *, NSString *) = self.waiters[description ?: @""];
+        void (^waiter)(NSData *, NSString *) = self.waiters[token];
         if (waiter) {
-            [self.waiters removeObjectForKey:description ?: @""];
+            [self.waiters removeObjectForKey:token];
             waiter(problem ? nil : data, problem);
         }
     }
@@ -8636,10 +8686,18 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
 didCompleteWithError:(NSError *)error {
     if (error == nil) return;
     NSString *description = task.taskDescription ?: @"";
+    NSString *token = description;
+    id json = description.length
+        ? [NSJSONSerialization JSONObjectWithData:[description dataUsingEncoding:NSUTF8StringEncoding]
+                                          options:0 error:nil]
+        : nil;
+    if ([json isKindOfClass:NSDictionary.class] && NCLRString(json[@"id"]).length > 0) {
+        token = NCLRString(json[@"id"]);
+    }
     @synchronized (self.waiters) {
-        void (^waiter)(NSData *, NSString *) = self.waiters[description];
+        void (^waiter)(NSData *, NSString *) = self.waiters[token];
         if (waiter) {
-            [self.waiters removeObjectForKey:description];
+            [self.waiters removeObjectForKey:token];
             waiter(nil, error.localizedDescription ?: @"下载中断");
         }
     }
