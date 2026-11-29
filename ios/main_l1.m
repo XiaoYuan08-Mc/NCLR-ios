@@ -3305,6 +3305,9 @@ static NSInteger FHMTCPProbe(NSString *host, uint16_t port, int family) {
 - (NSString *)statusAnnouncementText;
 - (NSInteger)latencyMilliseconds;
 - (NSArray *)changelogReleases;
+/// 把 Mojang 官方下载地址换成 /api/config 里 downloadMirror 指定的加速线路；
+/// 没配置或不是官方域名时原样返回。
+- (NSString *)mirrorURLForURL:(NSString *)url;
 - (void)refreshPlayerStatsWithName:(NSString *)name
                         completion:(void (^)(NSDictionary *stats))completion;
 - (void)checkBanWithName:(NSString *)name
@@ -3478,6 +3481,42 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 - (NSArray *)changelogReleases {
     id value = [self configDictionary][@"changelog"];
     return [value isKindOfClass:NSArray.class] ? value : @[];
+}
+
+- (NSString *)mirrorURLForURL:(NSString *)url {
+    if (url.length == 0) return url;
+    // 服务端在 /api/config 里下发：
+    //   "downloadMirror": { "pistonMeta": "https://dl.example.com/piston-meta",
+    //                       "pistonData": "https://dl.example.com/piston-data",
+    //                       "resources":  "https://dl.example.com/resources" }
+    // 加速线路只要按原路径反代即可（/mc/game/...、/v1/objects/...、/ab/abcd...）；
+    // 字段留空就继续走官方。
+    NSDictionary *mirror = [self dictionary:self.configDictionary[@"downloadMirror"]];
+    if (mirror.count == 0) return url;
+    // 去掉末尾斜杠，避免拼出 //mc/game。
+    NSString *(^normalize)(NSString *) = ^NSString *(NSString *base) {
+        NSString *trimmed = [base stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        while ([trimmed hasSuffix:@"/"]) {
+            trimmed = [trimmed substringToIndex:trimmed.length - 1];
+        }
+        return trimmed;
+    };
+    NSString *pistonMeta = FHMString(mirror[@"pistonMeta"]);
+    NSString *pistonData = FHMString(mirror[@"pistonData"]);
+    NSString *resources = FHMString(mirror[@"resources"]);
+    NSString *officialMeta = @"https://piston-meta.mojang.com";
+    NSString *officialData = @"https://piston-data.mojang.com";
+    NSString *officialAssets = @"https://resources.download.minecraft.net";
+    if (pistonMeta.length > 0 && [url hasPrefix:[officialMeta stringByAppendingString:@"/"]]) {
+        return [normalize(pistonMeta) stringByAppendingString:[url substringFromIndex:officialMeta.length]];
+    }
+    if (pistonData.length > 0 && [url hasPrefix:[officialData stringByAppendingString:@"/"]]) {
+        return [normalize(pistonData) stringByAppendingString:[url substringFromIndex:officialData.length]];
+    }
+    if (resources.length > 0 && [url hasPrefix:[officialAssets stringByAppendingString:@"/"]]) {
+        return [normalize(resources) stringByAppendingString:[url substringFromIndex:officialAssets.length]];
+    }
+    return url;
 }
 
 - (void)refreshPlayerStatsWithName:(NSString *)name
@@ -4406,6 +4445,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 @property (nonatomic, strong) UILabel *latencyUnitLabel;
 @property (nonatomic, strong) UILabel *worldHeaderLabel;
 @property (nonatomic, strong) UIStackView *worldStack;
+@property (nonatomic, strong) UIStackView *changelogStack;
 @property (nonatomic, strong) NSTimer *endpointTimer;
 @property (nonatomic, assign) NSInteger endpointTick;
 - (UIView *)worldHeaderRow;
@@ -4670,6 +4710,9 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     worldSection.translatesAutoresizingMaskIntoConstraints = NO;
     [self.stack addArrangedSubview:worldSection];
 
+    // 更新日志铺在主页最下面，和 Win 版一样；设置页不再重复一份。
+    [self.stack addArrangedSubview:[self changelogCard]];
+
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(prepareProgress:) name:NCLRPrepareProgressNotification object:nil];
     [center addObserver:self selector:@selector(prepareFinished:) name:NCLRPrepareFinishedNotification object:nil];
@@ -4679,6 +4722,111 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     [self updateLaunchControlsAnimated:NO];
     self.endpointTimer = [NSTimer scheduledTimerWithTimeInterval:20.0 target:self
         selector:@selector(pollServer:) userInfo:nil repeats:YES];
+}
+
+- (UIView *)changelogCard {
+    UIView *card = [self card];
+    UILabel *title = [self eyebrow:@"繁花更新日志"];
+    UILabel *subtitle = [self label:@"与 Win 版共用 /api/config 的更新日志"
+                                 size:11.0 weight:UIFontWeightRegular
+                                color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+    UIStackView *timeline = [[UIStackView alloc] init];
+    timeline.axis = UILayoutConstraintAxisVertical;
+    timeline.spacing = 14.0;
+    timeline.translatesAutoresizingMaskIntoConstraints = NO;
+    self.changelogStack = timeline;
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[title, subtitle, timeline]];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 8.0;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
+        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14.0],
+    ]];
+    [self renderChangelogInto:timeline];
+    return card;
+}
+
+- (void)renderChangelogInto:(UIStackView *)timeline {
+    for (UIView *view in timeline.arrangedSubviews.copy) {
+        [timeline removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    NSArray *releases = FHMApi.shared.changelogReleases;
+    if (releases.count == 0) {
+        [timeline addArrangedSubview:[self label:@"暂时没有更新日志"
+                                             size:11.5 weight:UIFontWeightRegular
+                                            color:NCLRColor(0.58, 0.58, 0.58, 1.0)]];
+        return;
+    }
+    for (id item in releases) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *release = item;
+        NSString *version = FHMString(release[@"version"]);
+        if (version.length == 0) continue;
+        NSString *date = FHMString(release[@"date"]);
+        UILabel *versionLabel = [self label:version size:15.0 weight:UIFontWeightSemibold
+                                       color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+        UILabel *dateLabel = [self label:(date.length > 0 ? date : @"初始部署")
+                                      size:11.5 weight:UIFontWeightRegular
+                                     color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
+        UIStackView *head = [[UIStackView alloc] initWithArrangedSubviews:@[versionLabel, dateLabel]];
+        head.axis = UILayoutConstraintAxisHorizontal;
+        head.spacing = 10.0;
+        head.alignment = UIStackViewAlignmentCenter;
+
+        id currentValue = release[@"current"];
+        BOOL current = [currentValue isKindOfClass:NSNumber.class] && [currentValue boolValue];
+        NSString *labelText = FHMString(release[@"label"]);
+        if (!current && [labelText containsString:@"当前"]) current = YES;
+        if (current) {
+            UILabel *badge = [self label:@"当前" size:10.5 weight:UIFontWeightSemibold
+                                     color:NCLRColor(0.29, 0.85, 0.35, 1.0)];
+            badge.textAlignment = NSTextAlignmentCenter;
+            badge.backgroundColor = [NCLRColor(0.29, 0.85, 0.35, 1.0) colorWithAlphaComponent:0.14];
+            badge.layer.cornerRadius = 5.0;
+            badge.clipsToBounds = YES;
+            [badge.widthAnchor constraintEqualToConstant:36.0].active = YES;
+            [badge.heightAnchor constraintEqualToConstant:18.0].active = YES;
+            [head addArrangedSubview:badge];
+        }
+
+        UIStackView *releaseStack = [[UIStackView alloc] init];
+        releaseStack.axis = UILayoutConstraintAxisVertical;
+        releaseStack.spacing = 7.0;
+        [releaseStack addArrangedSubview:head];
+        id items = release[@"items"];
+        if ([items isKindOfClass:NSArray.class]) {
+            for (id entry in items) {
+                if (![entry isKindOfClass:NSDictionary.class]) continue;
+                NSDictionary *log = entry;
+                NSString *text = FHMString(log[@"text"]);
+                if (text.length == 0) continue;
+                NSString *type = FHMString(log[@"type"]).lowercaseString;
+                NSString *tagText = [type isEqualToString:@"add"] ? @"新增"
+                    : ([type isEqualToString:@"fix"] ? @"修复" : @"调整");
+                UIColor *tagColor = [type isEqualToString:@"add"]
+                    ? NCLRColor(0.29, 0.85, 0.35, 1.0)
+                    : ([type isEqualToString:@"fix"] ? NCLRColor(0.95, 0.62, 0.25, 1.0)
+                                                     : NCLRColor(0.62, 0.62, 0.68, 1.0));
+                UILabel *tag = [self label:[NSString stringWithFormat:@"[%@]", tagText]
+                                       size:10.5 weight:UIFontWeightSemibold color:tagColor];
+                UILabel *body = [self label:text size:12.0 weight:UIFontWeightRegular
+                                        color:NCLRColor(0.78, 0.78, 0.78, 1.0)];
+                body.numberOfLines = 0;
+                UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[tag, body]];
+                row.axis = UILayoutConstraintAxisHorizontal;
+                row.spacing = 8.0;
+                row.alignment = UIStackViewAlignmentCenter;
+                [tag.widthAnchor constraintGreaterThanOrEqualToConstant:36.0].active = YES;
+                [releaseStack addArrangedSubview:row];
+            }
+        }
+        [timeline addArrangedSubview:releaseStack];
+    }
 }
 
 - (void)pollServer:(NSTimer *)timer {
@@ -4860,6 +5008,8 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     self.serverAddressLabel.text = [NSString stringWithFormat:@"%@ · %@",
         [api serverAddressDisplay], [api serverVersionText]];
     [self applyAnnouncement];
+    // 配置每 5 分钟刷一次，日志跟着重画，不需要单独再发请求。
+    if (self.changelogStack != nil) [self renderChangelogInto:self.changelogStack];
 }
 
 - (void)applyAnnouncement {
@@ -6615,7 +6765,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self setupPage];
-    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、下载、更新日志与关于"
+    [self.stack addArrangedSubview:[self headerWithTitle:@"设置" subtitle:@"外观、下载与关于"
                                              actionTitle:nil action:nil]];
 
     UIView *theme = [self card];
@@ -6679,7 +6829,6 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     ]];
     [self.stack addArrangedSubview:downloads];
 
-    [self.stack addArrangedSubview:[self changelogCard]];
 
     UIView *motion = [self card];
     UILabel *motionTitle = [self eyebrow:@"界面动效"];
@@ -6760,113 +6909,6 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     [clear setTitleColor:[UIColor colorWithRed:0.75 green:0.12 blue:0.12 alpha:1.0]
                 forState:UIControlStateNormal];
     [self.stack addArrangedSubview:clear];
-}
-
-- (UIView *)changelogCard {
-    UIView *card = [self card];
-    UILabel *title = [self eyebrow:@"繁花更新日志"];
-    UILabel *subtitle = [self label:@"与 Win 版共用 /api/config 的更新日志"
-                                 size:11.0 weight:UIFontWeightRegular
-                                color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
-    UIStackView *timeline = [[UIStackView alloc] init];
-    timeline.axis = UILayoutConstraintAxisVertical;
-    timeline.spacing = 14.0;
-    timeline.translatesAutoresizingMaskIntoConstraints = NO;
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[title, subtitle, timeline]];
-    content.axis = UILayoutConstraintAxisVertical;
-    content.spacing = 8.0;
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [content.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
-        [content.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
-        [content.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
-        [content.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14.0],
-    ]];
-    [self renderChangelogInto:timeline];
-    [FHMApi.shared refreshConfig:^(BOOL ok) {
-        if (ok) [self renderChangelogInto:timeline];
-    }];
-    return card;
-}
-
-- (void)renderChangelogInto:(UIStackView *)timeline {
-    for (UIView *view in timeline.arrangedSubviews.copy) {
-        [timeline removeArrangedSubview:view];
-        [view removeFromSuperview];
-    }
-    NSArray *releases = FHMApi.shared.changelogReleases;
-    if (releases.count == 0) {
-        [timeline addArrangedSubview:[self label:@"暂时没有更新日志"
-                                             size:11.5 weight:UIFontWeightRegular
-                                            color:NCLRColor(0.58, 0.58, 0.58, 1.0)]];
-        return;
-    }
-    for (id item in releases) {
-        if (![item isKindOfClass:NSDictionary.class]) continue;
-        NSDictionary *release = item;
-        NSString *version = FHMString(release[@"version"]);
-        if (version.length == 0) continue;
-        NSString *date = FHMString(release[@"date"]);
-        UILabel *versionLabel = [self label:version size:15.0 weight:UIFontWeightSemibold
-                                       color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
-        UILabel *dateLabel = [self label:(date.length > 0 ? date : @"初始部署")
-                                      size:11.5 weight:UIFontWeightRegular
-                                     color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
-        UIStackView *head = [[UIStackView alloc] initWithArrangedSubviews:@[versionLabel, dateLabel]];
-        head.axis = UILayoutConstraintAxisHorizontal;
-        head.spacing = 10.0;
-        head.alignment = UIStackViewAlignmentCenter;
-
-        id currentValue = release[@"current"];
-        BOOL current = [currentValue isKindOfClass:NSNumber.class] && [currentValue boolValue];
-        NSString *labelText = FHMString(release[@"label"]);
-        if (!current && [labelText containsString:@"当前"]) current = YES;
-        if (current) {
-            UILabel *badge = [self label:@"当前" size:10.5 weight:UIFontWeightSemibold
-                                     color:NCLRColor(0.29, 0.85, 0.35, 1.0)];
-            badge.textAlignment = NSTextAlignmentCenter;
-            badge.backgroundColor = [NCLRColor(0.29, 0.85, 0.35, 1.0) colorWithAlphaComponent:0.14];
-            badge.layer.cornerRadius = 5.0;
-            badge.clipsToBounds = YES;
-            [badge.widthAnchor constraintEqualToConstant:36.0].active = YES;
-            [badge.heightAnchor constraintEqualToConstant:18.0].active = YES;
-            [head addArrangedSubview:badge];
-        }
-
-        UIStackView *releaseStack = [[UIStackView alloc] init];
-        releaseStack.axis = UILayoutConstraintAxisVertical;
-        releaseStack.spacing = 7.0;
-        [releaseStack addArrangedSubview:head];
-        id items = release[@"items"];
-        if ([items isKindOfClass:NSArray.class]) {
-            for (id entry in items) {
-                if (![entry isKindOfClass:NSDictionary.class]) continue;
-                NSDictionary *log = entry;
-                NSString *text = FHMString(log[@"text"]);
-                if (text.length == 0) continue;
-                NSString *type = FHMString(log[@"type"]).lowercaseString;
-                NSString *tagText = [type isEqualToString:@"add"] ? @"新增"
-                    : ([type isEqualToString:@"fix"] ? @"修复" : @"调整");
-                UIColor *tagColor = [type isEqualToString:@"add"]
-                    ? NCLRColor(0.29, 0.85, 0.35, 1.0)
-                    : ([type isEqualToString:@"fix"] ? NCLRColor(0.95, 0.62, 0.25, 1.0)
-                                                     : NCLRColor(0.62, 0.62, 0.68, 1.0));
-                UILabel *tag = [self label:[NSString stringWithFormat:@"[%@]", tagText]
-                                       size:10.5 weight:UIFontWeightSemibold color:tagColor];
-                UILabel *body = [self label:text size:12.0 weight:UIFontWeightRegular
-                                        color:NCLRColor(0.78, 0.78, 0.78, 1.0)];
-                body.numberOfLines = 0;
-                UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[tag, body]];
-                row.axis = UILayoutConstraintAxisHorizontal;
-                row.spacing = 8.0;
-                row.alignment = UIStackViewAlignmentCenter;
-                [tag.widthAnchor constraintGreaterThanOrEqualToConstant:36.0].active = YES;
-                [releaseStack addArrangedSubview:row];
-            }
-        }
-        [timeline addArrangedSubview:releaseStack];
-    }
 }
 
 - (void)pageBlurChanged:(UISwitch *)sender {
@@ -8635,6 +8677,16 @@ didCompleteWithError:(NSError *)error {
     return [self download:url error:error received:nil];
 }
 
+/// 先走加速线路，失败再回官方，避免镜像抖一下就把玩家卡死。
+- (NSData *)downloadWithMirror:(NSString *)url error:(NSString **)error {
+    NSString *mirrored = [FHMApi.shared mirrorURLForURL:url];
+    NSData *data = [self download:mirrored error:error received:nil];
+    if (data == nil && ![mirrored isEqualToString:url]) {
+        data = [self download:url error:error received:nil];
+    }
+    return data;
+}
+
 - (NSData *)download:(NSString *)url error:(NSString **)error
              received:(void (^)(unsigned long long bytes))received {
     NSURL *address = [NSURL URLWithString:url];
@@ -8686,11 +8738,20 @@ didCompleteWithError:(NSError *)error {
     }
     // The background downloader verifies the SHA-1 and writes the file itself,
     // so the transfer keeps going while the app is suspended.
-    data = [[NCLRBackgroundDownloads shared] downloadURL:url
+    NSString *mirrored = [FHMApi.shared mirrorURLForURL:urlString];
+    data = [[NCLRBackgroundDownloads shared] downloadURL:[NSURL URLWithString:mirrored]
                                                   toPath:path
                                                 expected:hash
                                                 received:nil
                                                    error:error];
+    if (data == nil && ![mirrored isEqualToString:urlString]) {
+        // 加速线路挂了就回官方，玩家不该因为镜像抖一下就卡住。
+        data = [[NCLRBackgroundDownloads shared] downloadURL:url
+                                                      toPath:path
+                                                    expected:hash
+                                                    received:nil
+                                                       error:error];
+    }
     return data;
 }
 
@@ -8753,7 +8814,7 @@ didCompleteWithError:(NSError *)error {
         NSString *error = nil;
 
         report(@"读取 Mojang 版本清单…", 0.01);
-        NSData *manifestData = [self download:@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" error:&error];
+        NSData *manifestData = [self downloadWithMirror:@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" error:&error];
         if (manifestData == nil) { finish(error); return; }
         id manifest = [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:nil];
         id versions = [manifest isKindOfClass:NSDictionary.class] ? manifest[@"versions"] : nil;
@@ -8769,7 +8830,7 @@ didCompleteWithError:(NSError *)error {
         if (versionURL == nil) { finish(@"Mojang 清单里没有 26.3"); return; }
 
         report(@"读取 26.3 版本信息…", 0.02);
-        NSData *versionData = [self download:versionURL error:&error];
+        NSData *versionData = [self downloadWithMirror:versionURL error:&error];
         if (versionData == nil) { finish(error); return; }
         id version = [NSJSONSerialization JSONObjectWithData:versionData options:0 error:nil];
         id downloads = [version isKindOfClass:NSDictionary.class] ? version[@"downloads"] : nil;
@@ -8861,13 +8922,12 @@ didCompleteWithError:(NSError *)error {
                     NSString *folder = [objects stringByAppendingPathComponent:prefix];
                     NCLRCreateDirectory(folder);
                     NSString *file = [folder stringByAppendingPathComponent:hash];
-                    NSString *url = [NSString stringWithFormat:@"https://resources.download.minecraft.net/%@/%@", prefix, hash];
+                    NSString *official = [NSString stringWithFormat:
+                        @"https://resources.download.minecraft.net/%@/%@", prefix, hash];
+                    // 加速线路按同样路径反代；线路故障时下面会回官方重试一次。
+                    NSString *url = [FHMApi.shared mirrorURLForURL:official];
                     NSString *oneError = nil;
-                    NSData *data = [[NCLRBackgroundDownloads shared]
-                        downloadURL:[NSURL URLWithString:url]
-                             toPath:file
-                           expected:hash
-                           received:^(unsigned long long bytes) {
+                    void (^onBytes)(unsigned long long) = ^(unsigned long long bytes) {
                         [state lock];
                         inFlight[hash] = @(MIN(bytes, sizes[hash].unsignedLongLongValue));
                         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -8876,7 +8936,22 @@ didCompleteWithError:(NSError *)error {
                             reportAssets(now);
                         }
                         [state unlock];
-                    } error:&oneError];
+                    };
+                    NSData *data = [[NCLRBackgroundDownloads shared]
+                        downloadURL:[NSURL URLWithString:url]
+                             toPath:file
+                           expected:hash
+                           received:onBytes
+                              error:&oneError];
+                    if (!self.cancelRequested && data == nil && ![url isEqualToString:official]) {
+                        oneError = nil;
+                        data = [[NCLRBackgroundDownloads shared]
+                            downloadURL:[NSURL URLWithString:official]
+                                 toPath:file
+                               expected:hash
+                               received:onBytes
+                                  error:&oneError];
+                    }
                     if (self.cancelRequested) return;
                     if (data == nil) {
                         oneError = oneError ?: [NSString stringWithFormat:@"资源下载失败：%@", hash];
@@ -9334,33 +9409,11 @@ static CIContext *NCLRTransitionCIContext(void) {
 
 - (UIViewController *)controllerForPage:(NSInteger)page {
     UIViewController *controller = nil;
+    // 侧栏只留 主页 / 版本 / 设置，账号页挂在左下角头像按钮上（索引 3）。
     switch (page) {
         case 1: controller = [[NCLRVersionsController alloc] init]; break;
-        case 2: controller = [[NCLRModsController alloc] init]; break;
-        case 3: {
-            NCLRPackController *c = [[NCLRPackController alloc] init];
-            c.pageTitle = @"光影包";
-            c.pageSubtitle = @"导入和管理本地光影包";
-            c.directoryName = @"shaderpacks";
-            c.emptyText = @"还没有光影包。点击右上角导入 .zip / .hshader，或直接放入 shaderpacks 文件夹。";
-            c.extensions = @[@"zip", @"hshader"];
-            c.noteText = @"目录：Documents/shaderpacks。经典 shaders/ 文件夹、.zip 或 .hshader 都可被 Horizon 读取。";
-            controller = c;
-            break;
-        }
-        case 4: {
-            NCLRPackController *c = [[NCLRPackController alloc] init];
-            c.pageTitle = @"资源包";
-            c.pageSubtitle = @"导入和管理本地资源包";
-            c.directoryName = @"resourcepacks";
-            c.emptyText = @"还没有资源包。点击右上角导入 .zip，或直接放入 resourcepacks 文件夹。";
-            c.extensions = @[@"zip"];
-            c.noteText = @"目录：Documents/resourcepacks。导入后在游戏内资源包页面启用。";
-            controller = c;
-            break;
-        }
-        case 5: controller = [[NCLRSettingsController alloc] init]; break;
-        case 6: controller = [[NCLRAccountController alloc] init]; break;
+        case 2: controller = [[NCLRSettingsController alloc] init]; break;
+        case 3: controller = [[NCLRAccountController alloc] init]; break;
         default: controller = [[NCLRHomeController alloc] init]; break;
     }
     return controller;

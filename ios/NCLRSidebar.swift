@@ -108,9 +108,6 @@ private struct NCLRSidebarView: View {
     private let items = [
         (title: "主页", symbol: "house.fill"),
         (title: "版本", symbol: "square.stack.3d.up.fill"),
-        (title: "模组", symbol: "puzzlepiece.extension.fill"),
-        (title: "光影", symbol: "sun.max.fill"),
-        (title: "资源包", symbol: "square.grid.2x2.fill"),
         (title: "设置", symbol: "gearshape.fill")
     ]
 
@@ -240,7 +237,7 @@ private struct NCLRSidebarView: View {
 
     private var accountButton: some View {
         Button {
-            selectionHandler(6)
+            selectionHandler(3)
         } label: {
             HStack(spacing: 10) {
                 AsyncImage(url: state.account.avatarURL) { image in
