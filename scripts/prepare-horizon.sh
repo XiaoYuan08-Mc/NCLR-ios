@@ -17,6 +17,14 @@ if [ ! -d "$HORIZON_DIR/crates/horizon-core" ]; then
     cat "$ARCHIVE_PARTS".?? | tar -xzf - -C "$HORIZON_DIR"
 fi
 
+# 解出来的树要当独立仓库用。放在本仓库内部（如 .local/horizon）时，如果直接跑
+# git apply，git 会把它当成外层仓库的工作区，凡是命中外层 .gitignore（.local/、
+# horizon-client/ 等）的路径都会被静默 "Skipped patch"，补丁一个也没打上，还能
+# 拿到 0 退出码。先 git init 隔断，补丁才会真正落到文件里。
+if [ ! -d "$HORIZON_DIR/.git" ]; then
+    git init -q "$HORIZON_DIR"
+fi
+
 # The port crate plus the four crates it depends on.
 rm -rf "$HORIZON_DIR/crates/horizon-ios"
 cp -R "$ROOT/port/horizon-ios" "$HORIZON_DIR/crates/horizon-ios"
@@ -72,28 +80,31 @@ elif 'winit = { path = "third_party/winit" }' not in text:
 workspace.write_text(text)
 PY
 
-if (cd "$HORIZON_DIR" && git apply --check "$ROOT/patches/ios-all.patch"); then
-    (cd "$HORIZON_DIR" && git apply "$ROOT/patches/ios-all.patch")
-elif (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/ios-all.patch"); then
-    echo "iOS patch already applied"
-else
-    echo "iOS patch does not apply to $PIN" >&2
-    exit 1
-fi
+# 打补丁并且当场自证。git apply 对「被忽略的路径」只打印 "Skipped patch" 就返回
+# 0，光看退出码会误判成功，所以打完必须能通过反向检查才算数。
+apply_patch() {
+    local name="$1"
+    if (cd "$HORIZON_DIR" && git apply --check "$ROOT/patches/$name.patch"); then
+        (cd "$HORIZON_DIR" && git apply "$ROOT/patches/$name.patch")
+        if ! (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/$name.patch"); then
+            echo "patch $name 没有真正写进 $HORIZON_DIR（检查忽略规则）" >&2
+            exit 1
+        fi
+    elif (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/$name.patch"); then
+        echo "$name already applied"
+    else
+        echo "patch $name does not apply to $PIN" >&2
+        exit 1
+    fi
+}
+
+apply_patch ios-all
 
 # The mod API's touch hook, which the TouchController .hmod builds against: a
 # hook declaration, its entry point and the call in the touch path. Applied on
 # top of the iOS patch, so it has to come second. The quick-play patch opens
 # `prepare_ios` to HORIZON_QUICK_PLAY so the launcher can join its server on tap.
-for patch in mod-api-touch-input ios-quick-play; do
-    if (cd "$HORIZON_DIR" && git apply --check "$ROOT/patches/$patch.patch"); then
-        (cd "$HORIZON_DIR" && git apply "$ROOT/patches/$patch.patch")
-    elif (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/$patch.patch"); then
-        echo "$patch already applied"
-    else
-        echo "patch $patch does not apply to $PIN" >&2
-        exit 1
-    fi
-done
+apply_patch mod-api-touch-input
+apply_patch ios-quick-play
 
 echo "prepared $HORIZON_DIR at $PIN"

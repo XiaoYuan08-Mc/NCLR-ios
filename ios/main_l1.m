@@ -7,6 +7,8 @@
 #import <SceneKit/SceneKit.h>
 #import <objc/runtime.h>
 #import <Security/Security.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <SafariServices/SafariServices.h>
 #import <QuartzCore/QuartzCore.h>
@@ -5603,7 +5605,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 
 - (void)importTapped {
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
+        initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -5728,7 +5730,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 
 - (void)importTapped {
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
+        initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -6200,6 +6202,8 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 
 - (void)applyCapeIdentifier:(NSString *)identifier {
     NCLRAuth *auth = NCLRAuth.shared;
+    // 取一次 uuid 再进 block：completion 被 auth 持有，闭包直接引用 auth 会形成告警级循环。
+    NSString *uuid = auth.uuid;
     __weak typeof(self) weakSelf = self;
     [auth setCape:identifier completion:^(NSString *error) {
         NCLRAccountController *strongSelf = weakSelf;
@@ -6210,9 +6214,9 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
         }
         [strongSelf refreshCapeLabel];
         // 进游戏用的是本地缓存贴图，换披风后同步刷新，避免还穿着旧披风。
-        NSDictionary *appearance = NCLRReadAppearance(auth.uuid);
+        NSDictionary *appearance = NCLRReadAppearance(uuid);
         NSDictionary *cape = NCLRActiveTexture(appearance, @"capes");
-        NSString *path = NCLRTextureCache(auth.uuid, @"cape.png");
+        NSString *path = NCLRTextureCache(uuid, @"cape.png");
         if (cape != nil && path.length > 0) {
             NCLRFetchTexture(cape, ^(UIImage *image) {
                 if (image != nil) {
@@ -6255,7 +6259,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 
 - (void)importSkinTapped {
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:@[@"public.png"] inMode:UIDocumentPickerModeImport];
+        initForOpeningContentTypes:@[UTTypePNG] asCopy:YES];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -8234,7 +8238,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 
 - (void)importKeymap {
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
+        initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
     picker.delegate = self;
     [self presentViewController:picker animated:YES completion:nil];
 }

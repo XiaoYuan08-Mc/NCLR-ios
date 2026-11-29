@@ -21,7 +21,9 @@ APP="$(find "$UPLOAD/Payload" -maxdepth 1 -name '*.app' -type d -print -quit)"
 test -n "$APP"
 EXECUTABLE="$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
 test -f "$EXECUTABLE"
-xcrun lipo -verify_arch "$ARCH" "$EXECUTABLE"
+# lipo 要求先给输入文件再给操作，写成 `lipo -verify_arch arm64 file` 会把文件路径
+# 当成架构名报错。
+xcrun lipo "$EXECUTABLE" -verify_arch "$ARCH"
 xcrun otool -l "$EXECUTABLE" > "$UPLOAD/load-commands.txt"
 xcrun otool -L "$EXECUTABLE" > "$UPLOAD/libraries.txt"
 xcrun nm -m -U "$EXECUTABLE" > "$UPLOAD/symbols.txt"
@@ -62,7 +64,13 @@ if nclr_uses_swift_sidebar "$SOURCE"; then
     grep -Fq 's11NCLRSidebar' "$UPLOAD/symbols.txt"
     grep -Fq '/SwiftUI.framework/SwiftUI' "$UPLOAD/libraries.txt"
     grep -Fq 'path @executable_path/Frameworks ' "$UPLOAD/load-commands.txt"
-    grep -Fq 'path /usr/lib/swift ' "$UPLOAD/load-commands.txt"
+    # 系统的 Swift 运行时用 /usr/lib/swift 绝对路径链接时，dyld 直接就能找到，不需要
+    # 额外 rpath；只有二进制用 @rpath 引用运行时库，才必须补一条 rpath 或拷进包。
+    if grep -Fq '@rpath/libswift' "$UPLOAD/libraries.txt"; then
+        grep -Eq 'path (@executable_path/Frameworks|/usr/lib/swift) ' "$UPLOAD/load-commands.txt"
+    else
+        grep -Fq '/usr/lib/swift/libswiftCore.dylib' "$UPLOAD/libraries.txt"
+    fi
 
     # The same scanner used during packaging identifies toolchain libraries
     # required in Frameworks, while system-provided Swift libraries stay in iOS.
@@ -75,7 +83,7 @@ if nclr_uses_swift_sidebar "$SOURCE"; then
     done < "$UPLOAD/swift-libraries.txt"
     for library in "$APP/Frameworks/"*.dylib; do
         [ -f "$library" ] || continue
-        xcrun lipo -verify_arch "$ARCH" "$library"
+        xcrun lipo "$library" -verify_arch "$ARCH"
         codesign --verify --strict "$library"
     done
     printf 'SwiftUI sidebar and Swift runtime check passed\n'

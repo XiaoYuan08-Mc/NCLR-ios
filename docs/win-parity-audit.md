@@ -122,11 +122,36 @@
 | Java / 内存 / 分辨率 / JVM | ➖   | iOS 由 Horizon 内置运行时，无这些设置                                                            |
 | 主屏图标                  | ✅   | `AppIcon.appiconset` 由 Win 金苹果生成全尺寸，actool 主图标名 `AppIcon`                            |
 
+## 真实构建记录（2026-11-29）
+
+本机（macOS 15.7.5 / Intel i5-12600KF / MacPro7,1）跑通了完整链路：
+
+```
+HORIZON_DIR="$PWD/.local/horizon" bash scripts/prepare-horizon.sh
+cargo build --target aarch64-apple-ios --release -p horizon-ios      # 34 分钟，产出 195 MB 静态库
+HORIZON_DIR="$PWD/.local/horizon" CARGO_TARGET_DIR="$PWD/.local/horizon/target" \
+  PROFILE=release IPA_NAME="FHM-unsigned.ipa" bash scripts/build-launcher.sh
+```
+
+- 工具链：Xcode 16.3（16E140，iOS 18.4 SDK）+ Rust 1.100.0；macOS 15.7.5 能跑的最新 Xcode 就是 26.3 一档，App Store 只提供要求 macOS 26.6 的 27.2，因此这里用 16.3。
+- 产物：`dist/FHM-unsigned.ipa`，56 MB（解包 149 MB / 24 项），arm64，ad-hoc 签名，`MinimumOSVersion 15.0`，`CFBundleIdentifier cn.mcfhm.launcher`，`CFBundleDisplayName 繁花梦`。
+- 二进制里确认带 `api.mcfhm.cn`、`mc6.mcfhm.cn`、`HORIZON_QUICK_PLAY`；包内无 `*.jar`、无 `ship.hzr3`。
+
+### 这轮真编译抓出来并修掉的问题
+
+1. **`main_l1.m` 缺 CommonCrypto 头**：用了 `CC_SHA1` / `CC_SHA256` 却没 `#import <CommonCrypto/CommonDigest.h>`，clang 直接报 8 个错误。已补。
+2. **`UIDocumentPickerViewController` 仍在用 iOS 14 就废弃的 `initWithDocumentTypes:inMode:`**（4 处）。改为 `initForOpeningContentTypes:asCopy:` + `UTTypeData` / `UTTypePNG`。
+3. **披风刷新闭包强捕获 `NCLRAuth` 单例**触发 retain-cycle 告警。改为先取 `uuid` 再进 block。
+4. **`prepare-horizon.sh` 的补丁实际一个都没打上**：`HORIZON_DIR` 在本仓库内部时，`git apply` 把路径当外层仓库的工作区，凡命中外层 `.gitignore`（`.local/`、`horizon-client/`）的文件都被静默 `Skipped patch`，退出码仍是 0。现在先 `git init` 隔断，并且每打完一个补丁都做 `--reverse --check` 自证。
+5. **`verify-launcher-ipa.sh` 的 `lipo` 参数顺序反了**（`-verify_arch arm64 <file>`），lipo 把文件路径当架构名，必报错。改为 `<file> -verify_arch arm64`。
+6. **同脚本的 Swift 运行时断言过严**：它要求存在 `/usr/lib/swift` 的 rpath，但按绝对路径链接系统 Swift 库时 dyld 根本不需要 rpath。改为「有 `@rpath/libswift*` 时才要求 rpath，否则确认绝对路径依赖存在」。
+7. **actool 在无模拟器运行时的机器上产不出 `Assets.car`**：`compile-app-icon.sh` 现在检测不到运行时就退回 `CFBundleIconFiles` 的完整 PNG 图标集（13 个尺寸），有运行时的 CI 仍强制要求 `Assets.car`。
+
 ## 仍需处理
 
-
-
-1. **真实编译**：需要在 macOS + Xcode 27 跑 `ios/build.sh`，重点验证新增的披风卡、统计定时器、`postJSONDetailed`、首启协议弹层与 `Assets.xcassets` 图标编译。
+1. **CI 与本地工具链不一致**：CI 固定 Xcode 27，本地只能到 16.3（iOS 18.4 SDK）。本地构建通过不代表 CI 通过，反之亦然。
+2. **图标在 CI 与本地走两条路**：CI 有模拟器运行时会产出 `Assets.car`（`CFBundleIconName = AppIcon`），本地无运行时走 PNG 图标集。两条路都要在真机上确认主屏图标显示正常。
+3. **真机验证**：IPA 未签名发布，需要自己的证书重签；首启协议、披风、会话换票这条链只有真机能验。
 
 ## 复验
 
