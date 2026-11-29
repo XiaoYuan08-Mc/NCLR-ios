@@ -90,7 +90,7 @@ bash mods/touch-controller/build.sh                                 # 产出 tou
 - iOS 15 及以上，arm64，横屏
 - Microsoft 与 Minecraft 官方账号登录
 - Mojang 官方版本清单与运行资源准备
-- 版本、模组、光影与资源包管理
+- 版本管理，固定 Minecraft 26.3
 - 触控布局编辑、按键大小与位置调整
 - 常驻系统键盘按钮，可通过触控编辑器调整位置和尺寸
 - 点按与切换触发方式
