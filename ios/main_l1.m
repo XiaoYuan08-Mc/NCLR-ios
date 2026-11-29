@@ -191,7 +191,9 @@ static BOOL NCLRPageTransitionBlurEnabled(void) {
 
 static NSInteger NCLRResourceDownloadConcurrency(void) {
     NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:kNCLRResourceConcurrencyKey];
-    return (value >= 1 && value <= 64) ? value : 4;
+    // 26.3 首启要拉 5149 个资源对象（约 465 MB，平均 92 KB 一个），4 路并发时
+    // 光往返时延就要十几分钟，默认提到 16 路；滑杆仍可在 1–64 之间调。
+    return (value >= 1 && value <= 64) ? value : 16;
 }
 
 static void NCLRThemeResolveFromTraitCollection(UITraitCollection *traitCollection) {
@@ -8518,6 +8520,8 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
         configuration.discretionary = NO;
         configuration.timeoutIntervalForRequest = 30.0;
         configuration.timeoutIntervalForResource = 900.0;
+        // 同一台主机上放开连接数，否则系统默认值会把并发压回去。
+        configuration.HTTPMaximumConnectionsPerHost = NCLRResourceDownloadConcurrency();
         _session = [NSURLSession sessionWithConfiguration:configuration
                                                  delegate:self
                                             delegateQueue:nil];
