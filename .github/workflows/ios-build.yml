@@ -12,6 +12,8 @@ jobs:
   build:
     runs-on: xcode-27
     timeout-minutes: 120
+    env:
+      IPA_NAME: NCLR-L10.31-unsigned.ipa
     steps:
       - uses: actions/checkout@v4
       - name: Verify Xcode 27
@@ -59,12 +61,18 @@ jobs:
             MAIN_SOURCE="$PWD/ios/main_l1.m" \
             INFO_PLIST="$PWD/ios/Info-launcher.plist" \
             BUNDLE_ID=cn.mcfhm.launcher \
-            IPA_NAME=NCLR-L10.31-unsigned.ipa \
+            IPA_NAME="$IPA_NAME" \
             ICON_DIR="$PWD/ios/icons" \
             RESOURCE_DIR="" SHIP_BUNDLE="" \
             WASM_STD_DIR="$PWD/ios/wasm-std" \
             BUILD_DIR="$PWD/build-nclr" DIST_DIR="$PWD/dist-nclr" \
             bash ios/build.sh
+      # 打包完立刻验包：无 JIT 承诺、Swift 运行时、最低系统版本、侧边栏符号都在这
+      # 里检查。只上传不校验的话，产物出问题要等真机才发现。
+      - name: Verify the packaged IPA
+        run: |
+          set -euxo pipefail
+          bash scripts/verify-launcher-ipa.sh "$PWD/dist-nclr/$IPA_NAME" "$PWD/ios/main_l1.m"
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:

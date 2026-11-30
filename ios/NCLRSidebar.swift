@@ -111,6 +111,9 @@ private struct NCLRSidebarView: View {
         (title: "设置", symbol: "gearshape.fill")
     ]
 
+    /// 账号页在 NCLRRootController.controllerForPage: 里的索引（头像按钮点它）。
+    static let accountPage = 3
+
     var body: some View {
         VStack(spacing: 0) {
             brand
@@ -240,7 +243,7 @@ private struct NCLRSidebarView: View {
 
     private var accountButton: some View {
         Button {
-            selectionHandler(3)
+            selectionHandler(Self.accountPage)
         } label: {
             HStack(spacing: 10) {
                 AsyncImage(url: state.account.avatarURL) { image in
@@ -271,7 +274,9 @@ private struct NCLRSidebarView: View {
             .padding(.vertical, 8)
             .frame(minHeight: 52)
             .background {
-                if state.selectedPage == 6 {
+                // 账号页在 NCLRRootController 的 controllerForPage: 里是第 3 页，
+                // 头像按钮也传 3；这里以前写的是 6，账号按钮永远不高亮。
+                if state.selectedPage == Self.accountPage {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(palette.selection)
                 }
@@ -280,7 +285,7 @@ private struct NCLRSidebarView: View {
         }
         .accessibilityLabel("\(state.account.name)，\(state.account.detail)")
         .accessibilityHint("管理账号")
-        .accessibilityAddTraits(state.selectedPage == 6 ? .isSelected : [])
+        .accessibilityAddTraits(state.selectedPage == Self.accountPage ? .isSelected : [])
         .accessibilityIdentifier("nclr.sidebar.account")
     }
 }

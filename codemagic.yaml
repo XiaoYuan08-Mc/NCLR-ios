@@ -30,10 +30,17 @@ workflows:
             MAIN_SOURCE="$PWD/ios/main_l1.m" \
             INFO_PLIST="$PWD/ios/Info-launcher.plist" \
             BUNDLE_ID=cn.mcfhm.launcher \
-            IPA_NAME=NCLR-L1.1-unsigned.ipa \
+            IPA_NAME=NCLR-L10.31-unsigned.ipa \
             ICON_DIR="$PWD/ios/icons" \
             RESOURCE_DIR="" SHIP_BUNDLE="" \
+            WASM_STD_DIR="$PWD/ios/wasm-std" \
             BUILD_DIR="$PWD/build-nclr" DIST_DIR="$PWD/dist-nclr" \
             bash ios/build.sh
+      # 和 GitHub Actions 保持同一条验包线：无 JIT、Swift 运行时、最低系统版本。
+      - name: Verify the packaged IPA
+        script: |
+          cd "$CM_BUILD_DIR"
+          bash scripts/verify-launcher-ipa.sh \
+            "$PWD/dist-nclr/NCLR-L10.31-unsigned.ipa" "$PWD/ios/main_l1.m"
     artifacts:
       - dist-nclr/*.ipa

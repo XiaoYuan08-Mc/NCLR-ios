@@ -19,6 +19,11 @@ nclr_configure_ios_toolchain
 mkdir -p "$DIST_DIR"
 
 cd "$ROOT"
+# 发布包只从主干出，且暂存区必须干净：很久以前就写了 verify-build-branch.sh，
+# 但一直没人调用。临时想从功能分支出包时设 SKIP_BRANCH_CHECK=1。
+if [ "${SKIP_BRANCH_CHECK:-0}" != "1" ]; then
+    bash scripts/verify-build-branch.sh "${RELEASE_BRANCH:-main}"
+fi
 bash scripts/check-launcher-source.sh "$MAIN_SOURCE"
 
 if [ ! -f "$TARGET_DIR/$RUST_TARGET/$PROFILE/libhorizon_ios.a" ]; then

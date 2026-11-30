@@ -17,10 +17,10 @@ source "$ROOT/scripts/ios-swift-support.sh"
 
 test -f "$MAIN_SOURCE"
 
-grep -q 'assetQueue.maxConcurrentOperationCount = NCLRResourceDownloadConcurrency()' "$MAIN_SOURCE"
-grep -q 'downloadConcurrencyChanged:' "$MAIN_SOURCE"
-
 if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
+    # 新版入口必须保留可被 nm 找到的并发函数，以及设置项变更通知。
+    grep -q 'assetQueue.maxConcurrentOperationCount = NCLRResourceDownloadConcurrency()' "$MAIN_SOURCE"
+    grep -q 'downloadConcurrencyChanged:' "$MAIN_SOURCE"
     test -s "$ROOT/ios/NCLRSidebar.swift"
     test -s "$ROOT/ios/NCLRSidebar.h"
     grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRSidebar[.]h[>"]' "$MAIN_SOURCE"

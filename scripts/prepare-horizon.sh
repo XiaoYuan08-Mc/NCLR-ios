@@ -10,6 +10,24 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HORIZON_DIR="${HORIZON_DIR:-$ROOT/../horizon}"
 PIN="69ab572dbd1bf2f2924a424f791014e09d9d0b50"
 
+# Windows 上 `python3` 往往是 Microsoft Store 的占位程序（跑起来只打印
+# "Python was not found" 并返回非零），真正可用的是 `python`。这里挑一个能跑
+# 的，避免脚本在改写 Cargo.toml 那一步莫名其妙地退出。
+PYTHON="${PYTHON:-}"
+if [ -z "$PYTHON" ]; then
+    for candidate in python3 python; do
+        if command -v "$candidate" >/dev/null 2>&1 &&
+            "$candidate" -c 'import sys' >/dev/null 2>&1; then
+            PYTHON="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "$PYTHON" ]; then
+    echo "prepare-horizon.sh 需要可用的 python3 或 python" >&2
+    exit 1
+fi
+
 ARCHIVE_PARTS="$ROOT/vendor/horizon-69ab572.tar.gz"
 if [ ! -d "$HORIZON_DIR/crates/horizon-core" ]; then
     rm -rf "$HORIZON_DIR"
@@ -43,7 +61,7 @@ done
 rm -rf "$HORIZON_DIR/third_party/winit"
 cp -R "$ROOT/port/winit" "$HORIZON_DIR/third_party/winit"
 
-python3 - "$HORIZON_DIR" <<'PY'
+"$PYTHON" - "$HORIZON_DIR" <<'PY'
 import sys
 from pathlib import Path
 
@@ -82,15 +100,23 @@ PY
 
 # 打补丁并且当场自证。git apply 对「被忽略的路径」只打印 "Skipped patch" 就返回
 # 0，光看退出码会误判成功，所以打完必须能通过反向检查才算数。
+PATCH_WORK="$(mktemp -d "${TMPDIR:-/tmp}/nclr-patch.XXXXXX")"
+trap 'rm -rf "$PATCH_WORK"' EXIT
+
 apply_patch() {
     local name="$1"
-    if (cd "$HORIZON_DIR" && git apply --check "$ROOT/patches/$name.patch"); then
-        (cd "$HORIZON_DIR" && git apply "$ROOT/patches/$name.patch")
-        if ! (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/$name.patch"); then
+    # Windows 上 core.autocrlf=true 会把补丁检出成 CRLF，而解包出来的 Horizon
+    # 树是 LF，git apply 逐行比对时必然对不上（macOS/Linux 没这个问题）。先把
+    # CR 去掉再交给 git，两种检出方式都能打上。
+    local patch="$PATCH_WORK/$name.patch"
+    tr -d '\r' < "$ROOT/patches/$name.patch" > "$patch"
+    if (cd "$HORIZON_DIR" && git apply --check "$patch"); then
+        (cd "$HORIZON_DIR" && git apply "$patch")
+        if ! (cd "$HORIZON_DIR" && git apply --reverse --check "$patch"); then
             echo "patch $name 没有真正写进 $HORIZON_DIR（检查忽略规则）" >&2
             exit 1
         fi
-    elif (cd "$HORIZON_DIR" && git apply --reverse --check "$ROOT/patches/$name.patch"); then
+    elif (cd "$HORIZON_DIR" && git apply --reverse --check "$patch"); then
         echo "$name already applied"
     else
         echo "patch $name does not apply to $PIN" >&2

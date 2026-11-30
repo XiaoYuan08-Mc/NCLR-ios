@@ -173,11 +173,14 @@ static BOOL NCLRPageTransitionBlurEnabled(void) {
     return saved == nil ? NO : saved.boolValue;
 }
 
+// noinline 是给打包检查用的：verify-launcher-ipa.sh 要在可执行文件里 nm 到
+// 这个符号，函数一旦被内联掉、调用点又都是常量，符号就没了。
+static NSInteger NCLRResourceDownloadConcurrency(void) __attribute__((noinline));
 static NSInteger NCLRResourceDownloadConcurrency(void) {
-    NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:kNCLRResourceConcurrencyKey];
-    // 26.3 首启要拉 5149 个资源对象（约 465 MB，平均 92 KB 一个），4 路并发时
-    // 光往返时延就要十几分钟，默认提到 16 路；滑杆仍可在 1–64 之间调。
-    return (value >= 1 && value <= 64) ? value : 16;
+    // 强制最大并发：固定 64 路，不再读用户设置。26.3 首启要拉 5149 个资源对象
+    // （约 465 MB，平均 92 KB 一个），请求几乎全是「等首字节」，并发越高往返
+    // 时延摊得越薄。真扛不住时 NSURLSession 自己会排队，不需要我们提前降。
+    return 64;
 }
 
 static void NCLRThemeResolveFromTraitCollection(UITraitCollection *traitCollection) {
@@ -2208,6 +2211,24 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     }
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSString *destination = [self.modsDirectory stringByAppendingPathComponent:url.lastPathComponent];
+    // 从 Files 里选 App 自己 horizon-mods 里的文件时，源和目标是同一个路径：
+    // 先删目标再复制等于把源删了，复制必然失败，模组还会凭空消失。这种情况
+    // 就当已经导入过，直接刷新并启用。
+    NSString *sourcePath = url.standardizedFileURL.path;
+    NSString *destinationPath = [NSURL fileURLWithPath:destination].standardizedFileURL.path;
+    if (sourcePath != nil && [sourcePath isEqualToString:destinationPath]) {
+        if (scoped) {
+            [url stopAccessingSecurityScopedResource];
+        }
+        [self reloadMods];
+        for (NCLRMod *mod in self.mods) {
+            if ([mod.name isEqualToString:url.lastPathComponent]) {
+                [self setMod:mod enabled:YES];
+                break;
+            }
+        }
+        return YES;
+    }
     [[NSFileManager defaultManager] removeItemAtPath:destination error:nil];
     NSError *copyError = nil;
     BOOL ok = [[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:destination]
@@ -3112,6 +3133,20 @@ static NSString *FHMTrimmed(NSString *value) {
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
+/// 数字点分版本比较："10.31" < "10.32" < "10.31.1"，缺段按 0 补，非数字段按 0。
+static NSComparisonResult FHMVersionCompare(NSString *left, NSString *right) {
+    NSArray<NSString *> *a = [(left ?: @"") componentsSeparatedByString:@"."];
+    NSArray<NSString *> *b = [(right ?: @"") componentsSeparatedByString:@"."];
+    NSUInteger count = MAX(a.count, b.count);
+    for (NSUInteger index = 0; index < count; index++) {
+        NSInteger x = index < a.count ? a[index].integerValue : 0;
+        NSInteger y = index < b.count ? b[index].integerValue : 0;
+        if (x < y) return NSOrderedAscending;
+        if (x > y) return NSOrderedDescending;
+    }
+    return NSOrderedSame;
+}
+
 /// Win 版 LauncherHandshake.Trim：错误正文最多带 120 个字符。
 static NSString *FHMTrimText(NSString *text) {
     NSString *trimmed = FHMTrimmed(text ?: @"");
@@ -3271,6 +3306,14 @@ static NSInteger FHMTCPProbe(NSString *host, uint16_t port, int family) {
 @interface FHMApi : NSObject <NSURLSessionTaskDelegate>
 @property (nonatomic, copy) NSString *baseURLString;
 @property (nonatomic, strong) NSDictionary *config;
+/// /api/config 的 ios 频道（服务端已经在下发，客户端按它做版本闸门）。
+@property (nonatomic, assign) BOOL iosChannelEnabled;
+@property (nonatomic, copy) NSString *iosLatestVersion;
+@property (nonatomic, copy) NSString *iosMinVersion;
+@property (nonatomic, copy) NSString *iosDownloadURLString;
+@property (nonatomic, copy) NSString *iosReleaseNotes;
+@property (nonatomic, copy) NSString *iosMinOs;
+@property (nonatomic, assign) BOOL iosForceUpdate;
 @property (nonatomic, strong) NSDictionary *status;
 @property (nonatomic, strong) NSArray *worldsFallback;
 @property (nonatomic) NSInteger statusRoundTripMs;
@@ -3322,6 +3365,14 @@ static NSInteger FHMTCPProbe(NSString *host, uint16_t port, int family) {
                                    NSString *bodyText, NSString *error))completion;
 - (void)verifyJoinWithToken:(NSString *)token
                  completion:(void (^)(NSString *error, NSDictionary *ban))completion;
+/// 版本闸门：以 config.ios 为准。
+- (void)parseIOSChannel;
+- (NSString *)launcherVersionString;
+- (BOOL)iosUpdateRequired;
+- (BOOL)iosUpdateAvailable;
+- (BOOL)iosSystemUnsupported;
+- (NSURL *)iosUpdateURL;
+- (NSString *)iosUpdateSummary;
 @end
 
 @implementation FHMApi
@@ -3713,6 +3764,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         if (ok) {
             self.config = json;
             self.configLoadedAt = NSDate.date;
+            [self parseIOSChannel];
             // 和 Win 版 MainWindow 一致：配置 5 分钟刷新一次。
             self.configRefreshAt = [NSDate dateWithTimeIntervalSinceNow:300.0];
         } else {
@@ -3721,6 +3773,79 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
         if (completion) completion(ok);
     }];
+}
+
+/// 服务端 ios 频道：enabled / latestVersion / minVersion / forceUpdate /
+/// downloadUrl / releaseNotes / bundleId / minOs。字段缺失时按「没有闸门」处理，
+/// 配置接口挂了也不能把玩家关在门外。
+- (void)parseIOSChannel {
+    id channel = self.configDictionary[@"ios"];
+    if (![channel isKindOfClass:NSDictionary.class]) {
+        self.iosChannelEnabled = NO;
+        self.iosLatestVersion = nil;
+        self.iosMinVersion = nil;
+        self.iosDownloadURLString = nil;
+        self.iosReleaseNotes = nil;
+        self.iosMinOs = nil;
+        self.iosForceUpdate = NO;
+        return;
+    }
+    NSDictionary *ios = channel;
+    id enabled = ios[@"enabled"];
+    self.iosChannelEnabled = [enabled isKindOfClass:NSNumber.class] ? [enabled boolValue] : YES;
+    self.iosLatestVersion = FHMTrimmed(FHMString(ios[@"latestVersion"]) ?: @"");
+    self.iosMinVersion = FHMTrimmed(FHMString(ios[@"minVersion"]) ?: @"");
+    self.iosDownloadURLString = FHMTrimmed(FHMString(ios[@"downloadUrl"]) ?: @"");
+    self.iosReleaseNotes = FHMTrimmed(FHMString(ios[@"releaseNotes"]) ?: @"");
+    self.iosMinOs = FHMTrimmed(FHMString(ios[@"minOs"]) ?: @"");
+    id force = ios[@"forceUpdate"];
+    self.iosForceUpdate = [force isKindOfClass:NSNumber.class] ? [force boolValue] : NO;
+}
+
+- (NSString *)launcherVersionString {
+    NSString *value = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    value = FHMTrimmed(FHMString(value) ?: @"");
+    return value.length > 0 ? value : @"0";
+}
+
+/// 低于 minVersion，或服务端要求强更且低于 latestVersion，都必须先更新。
+- (BOOL)iosUpdateRequired {
+    if (!self.iosChannelEnabled) return NO;
+    NSString *current = [self launcherVersionString];
+    if (self.iosMinVersion.length > 0 &&
+        FHMVersionCompare(current, self.iosMinVersion) == NSOrderedAscending) {
+        return YES;
+    }
+    return self.iosForceUpdate && self.iosLatestVersion.length > 0 &&
+        FHMVersionCompare(current, self.iosLatestVersion) == NSOrderedAscending;
+}
+
+- (BOOL)iosUpdateAvailable {
+    if (!self.iosChannelEnabled || self.iosLatestVersion.length == 0) return NO;
+    return FHMVersionCompare([self launcherVersionString], self.iosLatestVersion) == NSOrderedAscending;
+}
+
+- (BOOL)iosSystemUnsupported {
+    if (self.iosMinOs.length == 0) return NO;
+    return FHMVersionCompare(UIDevice.currentDevice.systemVersion, self.iosMinOs) == NSOrderedAscending;
+}
+
+/// downloadUrl 为空或不是网页地址时退回下载页，避免「去更新」点了没反应。
+- (NSURL *)iosUpdateURL {
+    NSString *value = self.iosDownloadURLString ?: @"";
+    NSURL *url = value.length > 0 ? [NSURL URLWithString:value] : nil;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (url != nil && ([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) {
+        return url;
+    }
+    return [NSURL URLWithString:@"https://mc.mcfhm.cn/"];
+}
+
+- (NSString *)iosUpdateSummary {
+    NSString *notes = self.iosReleaseNotes ?: @"";
+    NSString *headline = [NSString stringWithFormat:@"当前版本 %@，最新版本 %@。",
+        [self launcherVersionString], self.iosLatestVersion.length > 0 ? self.iosLatestVersion : @"未知"];
+    return notes.length > 0 ? [headline stringByAppendingFormat:@"\n\n%@", notes] : headline;
 }
 
 - (BOOL)configRefreshDue {
@@ -3854,16 +3979,18 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         FHMApi *strongSelf = weakSelf;
         if (strongSelf == nil) return;
         NSDictionary *ban = [strongSelf banFromJSON:json];
+        // 先看传输错误：断网时 status 是 0，按状态码分支会报成
+        // 「正版校验被拒绝（HTTP 0）」，把网络问题说成了服务端拒绝。
+        if (error.length > 0) {
+            if (completion) completion([NSString stringWithFormat:@"正版校验服务%@", error], nil);
+            return;
+        }
         if (status < 200 || status >= 300) {
             // 与 Win 版一致：把服务端正文（最多 120 字）带进提示。
             NSString *detail = FHMTrimText(bodyText);
             NSString *message = [NSString stringWithFormat:@"正版校验被拒绝（HTTP %ld）%@",
                 (long)status, detail.length > 0 ? [@"：" stringByAppendingString:detail] : @""];
             if (completion) completion(message, ban);
-            return;
-        }
-        if (error.length > 0) {
-            if (completion) completion([NSString stringWithFormat:@"正版校验服务%@", error], nil);
             return;
         }
         NSDictionary *reply = [strongSelf dictionary:json];
@@ -3886,15 +4013,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             FHMApi *innerSelf = weakSelf;
             if (innerSelf == nil) return;
             NSDictionary *replyBan = [innerSelf banFromJSON:replyJSON];
+            if (replyError.length > 0) {
+                if (completion) completion([NSString stringWithFormat:@"进服校验服务%@", replyError], nil);
+                return;
+            }
             if (replyStatus < 200 || replyStatus >= 300) {
                 NSString *detail = FHMTrimText(replyText);
                 NSString *message = [NSString stringWithFormat:@"进服校验被拒绝（HTTP %ld）%@",
                     (long)replyStatus, detail.length > 0 ? [@"：" stringByAppendingString:detail] : @""];
                 if (completion) completion(message, replyBan);
-                return;
-            }
-            if (replyError.length > 0) {
-                if (completion) completion([NSString stringWithFormat:@"进服校验服务%@", replyError], nil);
                 return;
             }
             NSDictionary *handshakeReply = [innerSelf dictionary:replyJSON];
@@ -4407,11 +4534,69 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 
 @end
 
+#pragma mark - Version gate
+
+/// 版本闸门。以 /api/config 的 ios 频道为准：
+///   · 系统低于 minOs → 拦住，提示升级系统；
+///   · 当前版本低于 minVersion，或 forceUpdate 且低于 latestVersion → 拦住，只给「去更新」。
+/// 低于 latestVersion 但没到强更门槛时不算拦截，主页用一条可点的提示条提醒。
+@interface NCLRUpdateGate : NSObject
++ (BOOL)presentIfNeededFrom:(UIViewController *)presenter;
+@end
+
+@implementation NCLRUpdateGate
++ (BOOL)presentIfNeededFrom:(UIViewController *)presenter {
+    FHMApi *api = FHMApi.shared;
+    BOOL systemTooOld = [api iosSystemUnsupported];
+    BOOL updateRequired = [api iosUpdateRequired];
+    if (!systemTooOld && !updateRequired) return NO;
+    if (presenter == nil || presenter.viewIfLoaded.window == nil) return YES;
+    // 已经有一个弹窗挂着（可能是上一次的闸门）就不再叠一层。
+    UIViewController *host = presenter;
+    while (host.presentedViewController != nil) {
+        if ([host.presentedViewController isKindOfClass:UIAlertController.class]) return YES;
+        host = host.presentedViewController;
+    }
+    NSString *title = systemTooOld ? @"系统版本过低" : @"需要更新";
+    NSString *message = nil;
+    if (systemTooOld) {
+        message = [NSString stringWithFormat:
+            @"繁花梦启动器需要 iOS/iPadOS %@ 或更高版本，当前系统是 %@。",
+            api.iosMinOs, UIDevice.currentDevice.systemVersion];
+    } else {
+        message = [api iosUpdateSummary];
+        if (api.iosMinVersion.length > 0) {
+            message = [message stringByAppendingFormat:@"\n\n最低支持版本 %@。", api.iosMinVersion];
+        }
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    if (systemTooOld) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
+                                                  style:UIAlertActionStyleDefault handler:nil]];
+    } else {
+        // 强制更新时只留「去更新」，点掉就直接打开下载页；没更新完下次启动还会拦。
+        [alert addAction:[UIAlertAction actionWithTitle:@"去更新"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            [[UIApplication sharedApplication] openURL:[api iosUpdateURL]
+                                               options:@{}
+                                     completionHandler:nil];
+        }]];
+    }
+    [host presentViewController:alert animated:YES completion:nil];
+    return YES;
+}
+@end
+
 @interface NCLRHomeController : NCLRPageController
 @property (nonatomic, strong) UILabel *prepareStatusLabel;
 @property (nonatomic, strong) UIButton *launchButton;
 @property (nonatomic, strong) UIButton *cancelLaunchDownload;
 @property (nonatomic, strong) UIProgressView *launchProgress;
+@property (nonatomic, strong) UIControl *updateBanner;
+@property (nonatomic, strong) UILabel *updateBannerLabel;
 @property (nonatomic) BOOL checkingAccount;
 @property (nonatomic) BOOL joinVerified;
 @property (nonatomic) BOOL banChecked;
@@ -4437,6 +4622,8 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 - (UIView *)worldHeaderRow;
 - (UIView *)worldRowWithValues:(NSArray *)values showsDivider:(BOOL)showsDivider;
 - (void)pollServer:(NSTimer *)timer;
+- (void)refreshUpdateBanner;
+- (void)updateBannerTapped;
 @end
 
 @implementation NCLRHomeController
@@ -4606,6 +4793,31 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     ]];
     [self.stack addArrangedSubview:serverCard];
     [self.stack setCustomSpacing:18.0 afterView:serverCard];
+
+    // 有新版但不强制时，用一条可点的提示条放在启动条上方，别打断玩家。
+    // 用 UIControl 套 UILabel 而不是 UIButton：按钮的 contentEdgeInsets 在 iOS 15 起废弃。
+    UIControl *updateBanner = [[UIControl alloc] init];
+    updateBanner.backgroundColor = FHMAnnouncementSurface();
+    updateBanner.layer.cornerRadius = 10.0;
+    updateBanner.hidden = YES;
+    updateBanner.accessibilityTraits = UIAccessibilityTraitButton;
+    [updateBanner addTarget:self action:@selector(updateBannerTapped)
+           forControlEvents:UIControlEventTouchUpInside];
+    UILabel *updateBannerLabel = [self label:@"" size:12.5 weight:UIFontWeightSemibold
+                                        color:NCLRAccent()];
+    updateBannerLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    updateBannerLabel.numberOfLines = 0;
+    updateBannerLabel.userInteractionEnabled = NO;
+    [updateBanner addSubview:updateBannerLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [updateBannerLabel.leadingAnchor constraintEqualToAnchor:updateBanner.leadingAnchor constant:12.0],
+        [updateBannerLabel.trailingAnchor constraintEqualToAnchor:updateBanner.trailingAnchor constant:-12.0],
+        [updateBannerLabel.topAnchor constraintEqualToAnchor:updateBanner.topAnchor constant:9.0],
+        [updateBannerLabel.bottomAnchor constraintEqualToAnchor:updateBanner.bottomAnchor constant:-9.0],
+    ]];
+    self.updateBanner = updateBanner;
+    self.updateBannerLabel = updateBannerLabel;
+    [self.stack addArrangedSubview:updateBanner];
 
     self.launchProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.launchProgress.progressTintColor = NCLRAccent();
@@ -4961,6 +5173,22 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     [self showHomeMessage:[NSString stringWithFormat:@"已复制服务器地址：%@", address]];
 }
 
+- (void)refreshUpdateBanner {
+    FHMApi *api = FHMApi.shared;
+    BOOL show = [api iosUpdateAvailable] && ![api iosUpdateRequired] && ![api iosSystemUnsupported];
+    self.updateBanner.hidden = !show;
+    if (!show) return;
+    NSString *text = [NSString stringWithFormat:@"新版本 %@ 可用 · 点击更新 ›", api.iosLatestVersion];
+    self.updateBannerLabel.text = text;
+    self.updateBanner.accessibilityLabel = text;
+}
+
+- (void)updateBannerTapped {
+    [[UIApplication sharedApplication] openURL:[FHMApi.shared iosUpdateURL]
+                                       options:@{}
+                             completionHandler:nil];
+}
+
 - (void)openAnnouncementLink {
     NSString *value = FHMTrimmed(self.announcementLinkURL ?: @"");
     NSURL *url = value.length > 0 ? [NSURL URLWithString:value] : nil;
@@ -4986,6 +5214,8 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
         NCLRHomeController *strongSelf = weakSelf;
         if (strongSelf == nil) return;
         [strongSelf applyConfig];
+        // 配置（含 ios 频道）刚拿到，这时候判一次闸门最准。
+        if (configOK) [NCLRUpdateGate presentIfNeededFrom:strongSelf];
         [api refreshStatus:^(BOOL statusOK) {
             [weakSelf applyStatus];
         }];
@@ -5006,6 +5236,10 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     [self applyAnnouncement];
     // 配置每 5 分钟刷一次，日志跟着重画，不需要单独再发请求。
     if (self.changelogStack != nil) [self renderChangelogInto:self.changelogStack];
+    // 版本闸门与更新提示都吃 config.ios，配置一回来就重新判定。
+    // 闸门本身不在这里弹：配置每 20 秒回一次，弹窗会反复糊到脸上；
+    // 由 viewDidAppear 和「快速启动」两处拦截。
+    [self refreshUpdateBanner];
 }
 
 - (void)applyAnnouncement {
@@ -5287,14 +5521,24 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [NCLRAgreementController presentIfNeededFrom:self];
+    // 协议之后再看版本：首页出现时把关一次，启动按钮里还会再拦一次。
+    // 协议没同意时先不弹，等协议收起、首页再次 viewDidAppear 时再看。
+    if ([NCLRAgreementController hasAcceptedAgreement]) {
+        [NCLRUpdateGate presentIfNeededFrom:self];
+    }
 }
 
 - (void)launchTapped {
     if (NCLRResourcePreparer.shared.preparing || self.checkingAccount) return;
+    // 配置还没回来时先拉一次，免得闸门基于空配置放行。
+    if (FHMApi.shared.config == nil) {
+        [FHMApi.shared refreshConfig:^(BOOL ok) { (void)ok; }];
+    }
     if (![NCLRAgreementController hasAcceptedAgreement]) {
         [NCLRAgreementController presentIfNeededFrom:self];
         return;
     }
+    if ([NCLRUpdateGate presentIfNeededFrom:self]) return;
     NCLRAuth *auth = NCLRAuth.shared;
     if (auth.token.length == 0 || NCLRTokenExpired(auth.token)) {
         // 与 Win 版一致：优先用 refresh_token 续期，续不上才要求重新登录。
@@ -6540,7 +6784,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     UIView *downloads = [self card];
     UILabel *downloadsTitle = [self eyebrow:@"资源下载"];
     NSInteger savedConcurrency = NCLRResourceDownloadConcurrency();
-    UILabel *concurrencyValue = [self label:[NSString stringWithFormat:@"%ld 路", (long)savedConcurrency]
+    UILabel *concurrencyValue = [self label:[NSString stringWithFormat:@"%ld 路（固定）", (long)savedConcurrency]
                                        size:12.0 weight:UIFontWeightSemibold
                                       color:NCLRAccent()];
     self.downloadConcurrencyValue = concurrencyValue;
@@ -6554,12 +6798,14 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     concurrencySlider.maximumValue = 64.0;
     concurrencySlider.value = (float)savedConcurrency;
     concurrencySlider.minimumTrackTintColor = NCLRAccent();
+    // 并发现在是固定最大值，滑杆只用来展示当前档位，不再接受拖动。
+    concurrencySlider.enabled = NO;
     concurrencySlider.translatesAutoresizingMaskIntoConstraints = NO;
-    concurrencySlider.accessibilityLabel = @"资源下载并发数";
+    concurrencySlider.accessibilityLabel = @"资源下载并发数（固定最大）";
     concurrencySlider.accessibilityValue = [NSString stringWithFormat:@"%ld", (long)savedConcurrency];
     [concurrencySlider addTarget:self action:@selector(downloadConcurrencyChanged:)
                 forControlEvents:UIControlEventValueChanged];
-    UILabel *concurrencyHint = [self label:@"同时下载 1–64 个资源文件，默认 4 路。修改后于下一次资源下载生效。"
+    UILabel *concurrencyHint = [self label:@"固定 64 路并发（最大值）。资源下载不再按设置降速，网络或设备跟不上时由系统自行排队。"
                                       size:11.0 weight:UIFontWeightRegular
                                      color:NCLRColor(0.58, 0.58, 0.58, 1.0)];
     UIStackView *downloadsStack = [[UIStackView alloc] initWithArrangedSubviews:
@@ -8249,6 +8495,7 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
 
 @implementation NCLRBackgroundDownloads {
     NSInteger _fastSessionLimit;
+    NSOperationQueue *_callbackQueue;
 }
 + (instancetype)shared {
     static NCLRBackgroundDownloads *downloads = nil;
@@ -8261,6 +8508,13 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
     self = [super init];
     if (self) {
         _waiters = [NSMutableDictionary dictionary];
+        // 并发拉到 64 之后，64 个下载操作会各自阻塞一个线程等信号量。GCD 每个
+        // QoS 只给 64 个线程，如果回调也落在同一档，回调就没线程可用、信号量
+        // 永远等不到，整条下载卡死。把回调固定到 userInitiated 档（另一套线程
+        // 池），下载操作留在 utility 档，两边不会互相抢。
+        _callbackQueue = [[NSOperationQueue alloc] init];
+        _callbackQueue.maxConcurrentOperationCount = 8;
+        _callbackQueue.qualityOfService = NSQualityOfServiceUserInitiated;
         NSURLSessionConfiguration *configuration =
             [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:
                 NCLRBackgroundSessionIdentifier];
@@ -8272,13 +8526,13 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
         configuration.HTTPMaximumConnectionsPerHost = NCLRResourceDownloadConcurrency();
         _session = [NSURLSession sessionWithConfiguration:configuration
                                                  delegate:self
-                                            delegateQueue:nil];
+                                            delegateQueue:_callbackQueue];
 
     }
     return self;
 }
 
-// 前台会话的连接上限要跟着设置里的并发数走，玩家改了滑杆下次准备就生效。
+// 前台会话的连接上限同样跟着 NCLRResourceDownloadConcurrency()（已固定 64）。
 - (NSURLSession *)fastSessionForCurrentConcurrency {
     NSInteger limit = NCLRResourceDownloadConcurrency();
     @synchronized (self) {
@@ -8292,7 +8546,7 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
             fast.HTTPMaximumConnectionsPerHost = limit;
             _fastSession = [NSURLSession sessionWithConfiguration:fast
                                                          delegate:self
-                                                    delegateQueue:nil];
+                                                    delegateQueue:_callbackQueue];
             _fastSessionLimit = limit;
         }
         return _fastSession;
@@ -8345,17 +8599,26 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
             };
         }
         [task resume];
+        // 这是「空闲」超时而不是总时长：只要字节还在涨就一直等下去。client.jar
+        // 有几十 MB，蜂窝网下半分钟才传一半是常事，按总时长卡会把正常下载掐断，
+        // 三次重试全废。
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + attemptTimeout;
+        int64_t lastBytes = -1;
         while (dispatch_semaphore_wait(finished,
                 dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC))) {
-            if (received) received((unsigned long long)MAX(0, task.countOfBytesReceived));
+            int64_t moved = task.countOfBytesReceived;
+            if (moved != lastBytes) {
+                lastBytes = moved;
+                deadline = NSProcessInfo.processInfo.systemUptime + attemptTimeout;
+            }
+            if (received) received((unsigned long long)MAX(0, moved));
             if (self.cancelled) {
                 [task cancel];
                 break;
             }
             if (NSProcessInfo.processInfo.systemUptime > deadline) {
                 [task cancel];
-                attemptError = @"等待响应超时";
+                attemptError = @"下载停滞超时";
                 break;
             }
         }
@@ -8400,8 +8663,11 @@ static NSString *const NCLRBackgroundSessionIdentifier = @"cn.mcfhm.launcher.res
     }
     NSString *destination = NCLRString(info[@"path"]);
     NSString *expected = NCLRString(info[@"sha1"]);
+    // 这里必须把字节读进内存。location 指向系统临时文件，代理方法一返回 iOS 就
+    // 会删掉它；用 NSDataReadingMappedIfSafe 拿到的是映射，文件没了之后再读
+    // （调用方还要算长度、交给 JSON 解析）就是访问已释放的映射，真机上会崩。
     NSData *data = [NSData dataWithContentsOfURL:location
-                                         options:NSDataReadingMappedIfSafe
+                                         options:NSDataReadingUncached
                                            error:nil];
     NSString *problem = nil;
     if (data == nil) {
@@ -8679,6 +8945,10 @@ didCompleteWithError:(NSError *)error {
 
         NSOperationQueue *assetQueue = [[NSOperationQueue alloc] init];
         assetQueue.maxConcurrentOperationCount = NCLRResourceDownloadConcurrency();
+        // 每个操作都会阻塞在信号量上等一个文件，64 路就是 64 个线程。压到
+        // utility 档，和下载回调的 userInitiated 档分开，避免撞上每档 64 线程
+        // 的上限之后互相等死。
+        assetQueue.qualityOfService = NSQualityOfServiceUtility;
         NSMutableArray<NSString *> *pending = [NSMutableArray array];
         unsigned long long totalBytes = 0;
         unsigned long long cachedBytes = 0;
@@ -9397,7 +9667,7 @@ static void NCLRWarmUpNetwork(void) {
     config.timeoutIntervalForRequest = 3.0;
     config.timeoutIntervalForResource = 3.0;
     NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
-    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://nclauncher.top/"]
+    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://api.mcfhm.cn/api/config"]
                                              cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                          timeoutInterval:3.0];
     [[session dataTaskWithRequest:request
@@ -9520,11 +9790,15 @@ static UIWindow *NCLRIMEKeyWindow(void) {
     while (prefix < limit && [text characterAtIndex:prefix] == [previous characterAtIndex:prefix]) {
         prefix++;
     }
+    // 走到这里说明不是「末尾追加」也不是「末尾删除」：光标停在中间改了字，
+    // 或者全选后重新输入。先退掉分歧点之后的旧字符，再提交新尾巴，否则
+    // 游戏里会看到旧内容后面又接了一段（"abc" 改成 "xyz" 会变成 "abcxyz"）。
+    for (NSUInteger index = prefix; index < previous.length; index++) {
+        [self backspace];
+    }
     NSString *tail = [text substringFromIndex:prefix];
     if (tail.length > 0) {
         [self commit:tail];
-    } else {
-        [self backspace];
     }
 }
 

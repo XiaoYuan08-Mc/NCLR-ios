@@ -1,0 +1,23 @@
+# Keep the tree byte-identical on macOS, Linux and Windows.
+#
+# Windows checkouts default to core.autocrlf=true, which turns every text file
+# in the working tree into CRLF. That breaks two things here:
+#   * git apply of patches/*.patch against a freshly extracted Horizon tree
+#     (tar keeps LF), so prepare-horizon.sh silently failed on Windows;
+#   * bash scripts, which macOS/Linux refuse to run once they carry CR.
+# Pinning eol=lf keeps the working tree the same everywhere.
+* text=auto eol=lf
+
+# Genuinely binary artefacts; never touch their bytes.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ipa binary
+*.wasm binary
+*.car binary
+*.zip binary
+*.tar.gz binary
+*.gz binary
+*.dylib binary
+*.a binary
