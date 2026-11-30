@@ -239,7 +239,8 @@ static UIColor *FHMColorRGB(uint32_t rgb, CGFloat alpha) {
 static UIColor *NCLRColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     if (!NCLRDarkMode) {
         if (g >= 0.65 && g - r >= 0.22 && g - b >= 0.15) {
-            return [UIColor colorWithRed:0.08 green:0.39 blue:0.23 alpha:a];
+            // Win 版成功绿 #1A7F4B
+            return [UIColor colorWithRed:0.102 green:0.498 blue:0.294 alpha:a];
         }
         CGFloat hi = MAX(r, MAX(g, b));
         CGFloat lo = MIN(r, MIN(g, b));
@@ -307,7 +308,7 @@ static UIColor *FHMSecondaryText(void) {
 static UIColor *FHMAnnouncementAccent(NSString *level) {
     NSString *value = [level.lowercaseString copy] ?: @"";
     if ([value isEqualToString:@"urgent"]) {
-        return FHMColorRGB(NCLRDarkMode ? 0xFF6B6B : 0xD93B3B, 1.0);
+        return FHMUrgent();
     }
     if ([value isEqualToString:@"warning"]) {
         return FHMColorRGB(NCLRDarkMode ? 0xF0B35E : 0x9A5A12, 1.0);
@@ -336,6 +337,46 @@ static UIColor *NCLRSidebarSelectedForeground(void) {
 
 static UIColor *NCLRSidebarUnselectedForeground(void) {
     return FHMColorRGB(NCLRDarkMode ? 0xA8B0BD : 0x4B5563, 1.0);
+}
+
+// 语义色：对应 Win Themes 的 Green / StatusDot / Orange / Urgent，不要再散落 RGB 字面量。
+static UIColor *FHMSuccess(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0x4ADE80 : 0x1A7F4B, 1.0);
+}
+
+/// 服务器在线点：Win 用 StatusDot（苹果系统绿），比正文绿更亮一档。
+static UIColor *FHMStatusDot(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0x32D74B : 0x34C759, 1.0);
+}
+
+static UIColor *FHMWarning(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0xF0B35E : 0x9A5A12, 1.0);
+}
+
+static UIColor *FHMUrgent(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0xFF6B6B : 0xD93B3B, 1.0);
+}
+
+/// 公告元信息，与 Win 的 FormatMeta 一致：发布于 2026-12-01 00:42；解析不出来退回通用文案。
+static NSString *FHMAnnouncementMeta(NSString *updatedAt) {
+    if (updatedAt.length == 0) return @"来自繁花梦服务器";
+    NSISO8601DateFormatter *parser = [[NSISO8601DateFormatter alloc] init];
+    parser.formatOptions = NSISO8601DateFormatWithInternetDateTime |
+        NSISO8601DateFormatWithFractionalSeconds;
+    NSDate *date = [parser dateFromString:updatedAt];
+    if (date == nil) {
+        parser.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+        date = [parser dateFromString:updatedAt];
+    }
+    if (date == nil) return @"来自繁花梦服务器";
+    static NSDateFormatter *formatter = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"yyyy-MM-dd HH:mm";
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    });
+    return [@"发布于 " stringByAppendingString:[formatter stringFromDate:date]];
 }
 
 static BOOL NCLRTokenExpired(NSString *token) {
@@ -4354,7 +4395,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     [button setTitleColor:foreground forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     button.backgroundColor = background;
-    button.layer.cornerRadius = 12.0;
+    button.layer.cornerRadius = 8.0;
     button.translatesAutoresizingMaskIntoConstraints = NO;
     [button.heightAnchor constraintEqualToConstant:46.0].active = YES;
     return button;
@@ -4647,7 +4688,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
 
     NSDictionary *info = self.info;
     NSString *title = FHMTrimmed(FHMString(info[@"title"]) ?: @"");
-    if (title.length == 0) title = @"公告";
+    if (title.length == 0) title = @"服务器公告";
     NSString *level = FHMTrimmed(FHMString(info[@"level"]) ?: @"");
     NSString *body = FHMString(info[@"body"]) ?: @"";
     NSString *linkURL = FHMTrimmed(FHMString(info[@"linkUrl"]) ?: @"");
@@ -4661,14 +4702,14 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
     card.layer.cornerRadius = 18.0;
     card.layer.borderWidth = 1.0;
     card.layer.borderColor = NCLRBorder().CGColor;
-    card.layoutMargins = UIEdgeInsetsMake(20.0, 22.0, 18.0, 22.0);
+    card.layoutMargins = UIEdgeInsetsMake(22.0, 26.0, 22.0, 26.0);
     card.clipsToBounds = YES;
     [self.view addSubview:card];
     NSLayoutConstraint *cardWidth = [card.widthAnchor constraintEqualToConstant:360.0];
     cardWidth.priority = UILayoutPriorityDefaultHigh;
     cardWidth.active = YES;
 
-    // 级别徽章：与 Win AnnouncementWindow 的 LevelBadge 一致（8px 圆角、淡底深字）。
+    // 级别徽章：与 Win AnnouncementWindow 的 LevelBadge 同规格（8 圆角、9/4 内边距、12 号半粗）。
     NSString *badgeText = @"公告";
     if ([level.lowercaseString isEqualToString:@"urgent"]) badgeText = @"紧急";
     else if ([level.lowercaseString isEqualToString:@"warning"]) badgeText = @"重要";
@@ -4679,7 +4720,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
     UILabel *badgeLabel = [[UILabel alloc] init];
     badgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
     badgeLabel.text = badgeText;
-    badgeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    badgeLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
     badgeLabel.textColor = accent;
     [badge addSubview:badgeLabel];
     [NSLayoutConstraint activateConstraints:@[
@@ -4690,56 +4731,107 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
     ]];
     [card addSubview:badge];
 
-    UILabel *timeLabel = [[UILabel alloc] init];
-    timeLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    timeLabel.text = updatedAt;
-    timeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
-    timeLabel.textColor = FHMTextTertiary();
-    timeLabel.textAlignment = NSTextAlignmentRight;
-    [card addSubview:timeLabel];
-
+    // 标题与徽章同一行；Win 版上限两行。
     UILabel *titleLabel = [[UILabel alloc] init];
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     titleLabel.text = title;
-    titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
     titleLabel.textColor = FHMTextPrimary();
-    titleLabel.numberOfLines = 0;
+    titleLabel.numberOfLines = 2;
     [card addSubview:titleLabel];
 
-    // 正文可滚动：公告可能是长文，卡片高度封顶在屏幕的 62%。
+    // 元信息：发布于 2026-12-01 00:42；解析不出来退回「来自繁花梦服务器」。
+    UILabel *metaLabel = [[UILabel alloc] init];
+    metaLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    metaLabel.text = FHMAnnouncementMeta(updatedAt);
+    metaLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    metaLabel.textColor = FHMTextTertiary();
+    metaLabel.numberOfLines = 1;
+    [card addSubview:metaLabel];
+
+    // 正文卡片：与 Win 的正文区同规格（SoftBgAlt 底、Border 1px、12 圆角、18/16 内边距）。
     UITextView *bodyView = [[UITextView alloc] init];
     bodyView.translatesAutoresizingMaskIntoConstraints = NO;
     bodyView.backgroundColor = NCLRSunkenSurface();
     bodyView.layer.cornerRadius = 12.0;
-    bodyView.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);
+    bodyView.layer.borderWidth = 1.0;
+    bodyView.layer.borderColor = NCLRBorder().CGColor;
+    bodyView.textContainerInset = UIEdgeInsetsMake(16, 18, 16, 18);
     bodyView.editable = NO;
     bodyView.selectable = YES;
     bodyView.scrollEnabled = YES;
     bodyView.showsVerticalScrollIndicator = YES;
     bodyView.font = [UIFont systemFontOfSize:13.0];
     bodyView.textColor = FHMSecondaryText();
-    bodyView.text = body;
+    bodyView.text = body.length > 0 ? body : @"（公告内容为空）";
     [card addSubview:bodyView];
 
-    UIButton *linkButton = nil;
+    // 链接面板：左侧「相关链接 + 地址」，右侧主色按钮。
+    UIView *linkPanel = nil;
     if (linkURL.length > 0) {
-        linkButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        linkPanel = [[UIView alloc] init];
+        linkPanel.translatesAutoresizingMaskIntoConstraints = NO;
+        linkPanel.backgroundColor = NCLRSidebarSelectionColor();
+        linkPanel.layer.cornerRadius = 12.0;
+        [card addSubview:linkPanel];
+
+        UILabel *linkCaption = [[UILabel alloc] init];
+        linkCaption.translatesAutoresizingMaskIntoConstraints = NO;
+        linkCaption.text = @"相关链接";
+        linkCaption.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        linkCaption.textColor = FHMTextTertiary();
+        [linkPanel addSubview:linkCaption];
+
+        UILabel *linkURLView = [[UILabel alloc] init];
+        linkURLView.translatesAutoresizingMaskIntoConstraints = NO;
+        linkURLView.text = linkURL;
+        linkURLView.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+        linkURLView.textColor = NCLRAccent();
+        linkURLView.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        linkURLView.numberOfLines = 1;
+        [linkPanel addSubview:linkURLView];
+
+        UIButton *linkButton = [UIButton buttonWithType:UIButtonTypeSystem];
         linkButton.translatesAutoresizingMaskIntoConstraints = NO;
         [linkButton setTitle:(linkText.length > 0 ? linkText : @"查看详情") forState:UIControlStateNormal];
-        linkButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
-        [linkButton setTitleColor:accent forState:UIControlStateNormal];
-        linkButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        linkButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        [linkButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        linkButton.backgroundColor = NCLRAccent();
+        linkButton.layer.cornerRadius = 8.0;
+        linkButton.contentEdgeInsets = UIEdgeInsetsMake(9, 14, 9, 14);
         [linkButton addTarget:self action:@selector(openLink) forControlEvents:UIControlEventTouchUpInside];
-        [card addSubview:linkButton];
+        [linkPanel addSubview:linkButton];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [linkCaption.leadingAnchor constraintEqualToAnchor:linkPanel.leadingAnchor constant:16.0],
+            [linkCaption.topAnchor constraintEqualToAnchor:linkPanel.topAnchor constant:12.0],
+            [linkURLView.leadingAnchor constraintEqualToAnchor:linkCaption.leadingAnchor],
+            [linkURLView.topAnchor constraintEqualToAnchor:linkCaption.bottomAnchor constant:2.0],
+            [linkURLView.trailingAnchor constraintLessThanOrEqualToAnchor:linkButton.leadingAnchor constant:-12.0],
+            [linkURLView.bottomAnchor constraintEqualToAnchor:linkPanel.bottomAnchor constant:-12.0],
+            [linkButton.trailingAnchor constraintEqualToAnchor:linkPanel.trailingAnchor constant:-16.0],
+            [linkButton.centerYAnchor constraintEqualToAnchor:linkPanel.centerYAnchor],
+        ]];
     }
+
+    // 底部一行：左侧提示、右侧确认，与 Win 的 FooterText + ConfirmButton 对齐。
+    UILabel *footerLabel = [[UILabel alloc] init];
+    footerLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    footerLabel.text = [level.lowercaseString isEqualToString:@"urgent"]
+        ? @"请阅读后点击「我知道了」继续" : @"关闭后可在主页公告栏再次查看";
+    footerLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    footerLabel.textColor = FHMTextTertiary();
+    footerLabel.numberOfLines = 2;
+    [card addSubview:footerLabel];
 
     UIButton *confirm = [UIButton buttonWithType:UIButtonTypeSystem];
     confirm.translatesAutoresizingMaskIntoConstraints = NO;
     [confirm setTitle:@"我知道了" forState:UIControlStateNormal];
-    confirm.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    confirm.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
     [confirm setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     confirm.backgroundColor = NCLRAccent();
     confirm.layer.cornerRadius = 8.0;
+    confirm.contentEdgeInsets = UIEdgeInsetsMake(0, 20, 0, 20);
     [confirm addTarget:self action:@selector(confirmTapped) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:confirm];
 
@@ -4753,36 +4845,43 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
         [card.topAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:24.0],
         [card.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-24.0],
 
+        // 徽章与标题同一行，徽章垂直居中。
         [badge.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
-        [badge.topAnchor constraintEqualToAnchor:margins.topAnchor],
-        [timeLabel.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
-        [timeLabel.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
-        [timeLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:badge.trailingAnchor constant:8.0],
-
-        [titleLabel.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [badge.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor],
+        [titleLabel.leadingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:10.0],
         [titleLabel.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
-        [titleLabel.topAnchor constraintEqualToAnchor:badge.bottomAnchor constant:12.0],
+        [titleLabel.topAnchor constraintEqualToAnchor:margins.topAnchor],
 
+        // 元信息。
+        [metaLabel.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [metaLabel.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [metaLabel.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:8.0],
+
+        // 正文。
         [bodyView.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
         [bodyView.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
-        [bodyView.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:12.0],
+        [bodyView.topAnchor constraintEqualToAnchor:metaLabel.bottomAnchor constant:14.0],
         [bodyView.heightAnchor constraintGreaterThanOrEqualToConstant:72.0],
-        [bodyView.heightAnchor constraintLessThanOrEqualToAnchor:self.view.heightAnchor multiplier:0.46],
+        [bodyView.heightAnchor constraintLessThanOrEqualToAnchor:self.view.heightAnchor multiplier:0.42],
 
-        [confirm.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        // 底部提示与确认按钮同一行。
+        [footerLabel.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [footerLabel.centerYAnchor constraintEqualToAnchor:confirm.centerYAnchor],
+        [footerLabel.trailingAnchor constraintLessThanOrEqualToAnchor:confirm.leadingAnchor constant:-12.0],
         [confirm.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
-        [confirm.heightAnchor constraintEqualToConstant:42.0],
+        [confirm.heightAnchor constraintEqualToConstant:40.0],
+        [confirm.widthAnchor constraintGreaterThanOrEqualToConstant:96.0],
         [confirm.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
     ]];
-    if (linkButton != nil) {
+    if (linkPanel != nil) {
         [NSLayoutConstraint activateConstraints:@[
-            [linkButton.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
-            [linkButton.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
-            [linkButton.topAnchor constraintEqualToAnchor:bodyView.bottomAnchor constant:8.0],
+            [linkPanel.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+            [linkPanel.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+            [linkPanel.topAnchor constraintEqualToAnchor:bodyView.bottomAnchor constant:12.0],
         ]];
-        [confirm.topAnchor constraintEqualToAnchor:linkButton.bottomAnchor constant:12.0].active = YES;
+        [confirm.topAnchor constraintEqualToAnchor:linkPanel.bottomAnchor constant:18.0].active = YES;
     } else {
-        [confirm.topAnchor constraintEqualToAnchor:bodyView.bottomAnchor constant:16.0].active = YES;
+        [confirm.topAnchor constraintEqualToAnchor:bodyView.bottomAnchor constant:18.0].active = YES;
     }
 }
 
@@ -4903,34 +5002,45 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
                                                 subtitle:@"繁花梦 · Minecraft 26.3"
                                              actionTitle:nil action:nil]];
 
-    // 公告条：只有服务端下发时才出现，样式跟 Win 版一致。
+    // 公告条：单行横排（标题 · 正文 · 右侧链接），与 Win HomeView 的 AnnouncementBar 一致。
     UIView *announcementCard = [self card];
     announcementCard.backgroundColor = FHMAnnouncementSurface();
     announcementCard.layer.cornerRadius = 10.0;
     UILabel *announcementTitle = [self label:@"公告" size:12.5 weight:UIFontWeightSemibold
                                         color:NCLRAccent()];
+    [announcementTitle setContentHuggingPriority:UILayoutPriorityRequired
+                                         forAxis:UILayoutConstraintAxisHorizontal];
+    [announcementTitle setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                       forAxis:UILayoutConstraintAxisHorizontal];
     UILabel *announcementBody = [self label:@"" size:12.5 weight:UIFontWeightRegular
                                        color:FHMSecondaryText()];
-    announcementBody.numberOfLines = 0;
+    announcementBody.numberOfLines = 2;
+    [announcementBody setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                      forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *announcementLink = [UIButton buttonWithType:UIButtonTypeSystem];
     [announcementLink setTitle:@"查看详情 ›" forState:UIControlStateNormal];
     announcementLink.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-    announcementLink.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [announcementLink setTitleColor:NCLRAccent() forState:UIControlStateNormal];
     announcementLink.translatesAutoresizingMaskIntoConstraints = NO;
     announcementLink.hidden = YES;
+    [announcementLink setContentHuggingPriority:UILayoutPriorityRequired
+                                        forAxis:UILayoutConstraintAxisHorizontal];
+    [announcementLink setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                      forAxis:UILayoutConstraintAxisHorizontal];
     [announcementLink addTarget:self action:@selector(openAnnouncementLink)
                 forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *announcementStack = [[UIStackView alloc] initWithArrangedSubviews:
-        @[announcementTitle, announcementBody, announcementLink]];
-    announcementStack.axis = UILayoutConstraintAxisVertical;
-    announcementStack.spacing = 4.0;
-    announcementStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [announcementCard addSubview:announcementStack];
+    [announcementCard addSubview:announcementTitle];
+    [announcementCard addSubview:announcementBody];
+    [announcementCard addSubview:announcementLink];
     [NSLayoutConstraint activateConstraints:@[
-        [announcementStack.leadingAnchor constraintEqualToAnchor:announcementCard.leadingAnchor constant:16.0],
-        [announcementStack.trailingAnchor constraintEqualToAnchor:announcementCard.trailingAnchor constant:-16.0],
-        [announcementStack.topAnchor constraintEqualToAnchor:announcementCard.topAnchor constant:12.0],
-        [announcementStack.bottomAnchor constraintEqualToAnchor:announcementCard.bottomAnchor constant:-12.0],
+        [announcementTitle.leadingAnchor constraintEqualToAnchor:announcementCard.leadingAnchor constant:16.0],
+        [announcementTitle.centerYAnchor constraintEqualToAnchor:announcementCard.centerYAnchor],
+        [announcementBody.leadingAnchor constraintEqualToAnchor:announcementTitle.trailingAnchor constant:10.0],
+        [announcementBody.topAnchor constraintEqualToAnchor:announcementCard.topAnchor constant:12.0],
+        [announcementBody.bottomAnchor constraintEqualToAnchor:announcementCard.bottomAnchor constant:-12.0],
+        [announcementLink.leadingAnchor constraintEqualToAnchor:announcementBody.trailingAnchor constant:12.0],
+        [announcementLink.trailingAnchor constraintEqualToAnchor:announcementCard.trailingAnchor constant:-16.0],
+        [announcementLink.centerYAnchor constraintEqualToAnchor:announcementCard.centerYAnchor],
     ]];
     announcementCard.hidden = YES;
     self.announcementCard = announcementCard;
@@ -4989,11 +5099,11 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
 
     UIView *statusDot = [[UIView alloc] init];
     statusDot.translatesAutoresizingMaskIntoConstraints = NO;
-    statusDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+    statusDot.backgroundColor = FHMWarning();
     statusDot.layer.cornerRadius = 3.0;
     self.serverStatusDot = statusDot;
     UILabel *serverState = [self label:@"离线" size:11.5 weight:UIFontWeightSemibold
-                                  color:NCLRColor(0.95, 0.62, 0.25, 1.0)];
+                                  color:FHMWarning()];
     self.serverStateLabel = serverState;
     UIStackView *statusRow = [[UIStackView alloc] initWithArrangedSubviews:@[statusDot, serverState]];
     statusRow.axis = UILayoutConstraintAxisHorizontal;
@@ -5236,9 +5346,9 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
         if (!current && [labelText containsString:@"当前"]) current = YES;
         if (current) {
             UILabel *badge = [self label:@"当前" size:10.5 weight:UIFontWeightSemibold
-                                     color:NCLRColor(0.29, 0.85, 0.35, 1.0)];
+                                     color:FHMSuccess()];
             badge.textAlignment = NSTextAlignmentCenter;
-            badge.backgroundColor = [NCLRColor(0.29, 0.85, 0.35, 1.0) colorWithAlphaComponent:0.14];
+            badge.backgroundColor = [FHMSuccess() colorWithAlphaComponent:0.14];
             badge.layer.cornerRadius = 5.0;
             badge.clipsToBounds = YES;
             [badge.widthAnchor constraintEqualToConstant:36.0].active = YES;
@@ -5260,10 +5370,8 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
                 NSString *type = FHMString(log[@"type"]).lowercaseString;
                 NSString *tagText = [type isEqualToString:@"add"] ? @"新增"
                     : ([type isEqualToString:@"fix"] ? @"修复" : @"调整");
-                UIColor *tagColor = [type isEqualToString:@"add"]
-                    ? NCLRColor(0.29, 0.85, 0.35, 1.0)
-                    : ([type isEqualToString:@"fix"] ? NCLRColor(0.95, 0.62, 0.25, 1.0)
-                                                     : NCLRColor(0.62, 0.62, 0.68, 1.0));
+                UIColor *tagColor = [type isEqualToString:@"add"] ? FHMSuccess()
+                    : ([type isEqualToString:@"fix"] ? FHMWarning() : FHMTextTertiary());
                 UILabel *tag = [self label:[NSString stringWithFormat:@"[%@]", tagText]
                                        size:10.5 weight:UIFontWeightSemibold color:tagColor];
                 UILabel *body = [self label:text size:12.0 weight:UIFontWeightRegular
@@ -5557,8 +5665,8 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
     NSInteger maxCount = [api playersMaxNumber];
     UIColor *strong = NCLRColor(1.0, 1.0, 1.0, 1.0);
     UIColor *muted = NCLRColor(0.52, 0.52, 0.52, 1.0);
-    UIColor *green = NCLRColor(0.29, 0.85, 0.35, 1.0);
-    UIColor *orange = NCLRColor(0.95, 0.62, 0.25, 1.0);
+    UIColor *green = FHMSuccess();
+    UIColor *orange = FHMWarning();
 
     if (online) {
         [self setStatValue:self.onlineValueLabel
@@ -5591,7 +5699,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
 
     self.serverStateLabel.text = online ? @"在线" : @"离线";
     self.serverStateLabel.textColor = online ? green : orange;
-    self.serverStatusDot.backgroundColor = online ? green : orange;
+    self.serverStatusDot.backgroundColor = online ? FHMStatusDot() : orange;
 
     [self applyWorlds];
     [self applyAnnouncement];
@@ -6085,7 +6193,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
     [prepare addSubview:cancelPrepare];
     UIProgressView *prepareBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     prepareBar.translatesAutoresizingMaskIntoConstraints = NO;
-    prepareBar.progressTintColor = NCLRColor(0.25, 0.75, 0.48, 1.0);
+    prepareBar.progressTintColor = FHMSuccess();
     prepareBar.trackTintColor = NCLRColor(0.95, 0.95, 0.95, 0.17);
     [prepare addSubview:prepareLabel];
     [prepare addSubview:prepareBar];
@@ -6251,7 +6359,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
     UILabel *title = [self eyebrow:@"游玩时间"];
     UIView *dot = [[UIView alloc] init];
     dot.translatesAutoresizingMaskIntoConstraints = NO;
-    dot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+    dot.backgroundColor = FHMWarning();
     dot.layer.cornerRadius = 3.0;
     [dot.widthAnchor constraintEqualToConstant:6.0].active = YES;
     [dot.heightAnchor constraintEqualToConstant:6.0].active = YES;
@@ -6325,7 +6433,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
         self.statsWeekLabel.text = @"—";
         self.statsTodayLabel.text = @"—";
         self.statsFirstLabel.text = @"—";
-        self.statsDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+        self.statsDot.backgroundColor = FHMWarning();
         return;
     }
     BOOL userChanged = ![name isEqualToString:(self.statsUser ?: @"")];
@@ -6346,14 +6454,14 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
         if (strongSelf == nil || generation != strongSelf.statsGeneration) return;
         UILabel *totalLabel = strongSelf.statsTotalLabel;
         if (stats == nil) {
-            strongSelf.statsDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+            strongSelf.statsDot.backgroundColor = FHMWarning();
             totalLabel.attributedText = FHMPlaytimeStatusText(@"暂无数据");
             strongSelf.statsWeekLabel.text = @"暂无";
             strongSelf.statsTodayLabel.text = @"暂无";
             strongSelf.statsFirstLabel.text = @"暂无";
             return;
         }
-        strongSelf.statsDot.backgroundColor = NCLRColor(0.29, 0.85, 0.35, 1.0);
+        strongSelf.statsDot.backgroundColor = FHMSuccess();
         long long seconds = 0;
         id value = stats[@"playtimeSeconds"];
         if ([value isKindOfClass:NSNumber.class]) seconds = [value longLongValue];
@@ -6363,7 +6471,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
             totalLabel.attributedText = FHMAttributedPlaytime(seconds);
         } else {
             totalLabel.attributedText = FHMPlaytimeStatusText(@"暂无数据");
-            strongSelf.statsDot.backgroundColor = NCLRColor(0.95, 0.62, 0.25, 1.0);
+            strongSelf.statsDot.backgroundColor = FHMWarning();
         }
         long long weekSeconds = [stats[@"weekSeconds"] isKindOfClass:NSNumber.class] ? [stats[@"weekSeconds"] longLongValue] : 0;
         long long todaySeconds = [stats[@"todaySeconds"] isKindOfClass:NSNumber.class] ? [stats[@"todaySeconds"] longLongValue] : 0;
@@ -6761,7 +6869,7 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.backgroundColor = NCLRSurface();
-    card.layer.cornerRadius = 16.0;
+    card.layer.cornerRadius = 18.0;
     card.layer.borderWidth = 1.0;
     card.layer.borderColor = NCLRBorder().CGColor;
     UILabel *title = [self label:@"登录 Microsoft 账号" size:16
@@ -8668,9 +8776,9 @@ static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announ
         self.previewHeight.constant = MAX(150.0, self.scroll.bounds.size.height - 110.0);
     } else {
         self.previewCard.backgroundColor = NCLRSurface();
-        self.previewCard.layer.cornerRadius = 16.0;
+        self.previewCard.layer.cornerRadius = 10.0;
         self.preview.backgroundColor = NCLRSunkenSurface();
-        self.preview.layer.cornerRadius = 12.0;
+        self.preview.layer.cornerRadius = 8.0;
         self.stackLeading.constant = 24.0;
         self.stackTrailing.constant = -24.0;
         self.previewHeight.constant = MAX(170.0, MIN(410.0, self.view.bounds.size.height * 0.58));
