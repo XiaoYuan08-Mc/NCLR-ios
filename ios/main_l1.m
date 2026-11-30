@@ -296,6 +296,24 @@ static UIColor *FHMTextTertiary(void) {
     return FHMColorRGB(NCLRDarkMode ? 0x7F8794 : 0x6F7580, 1.0);
 }
 
+// 语义色：对应 Win Themes 的 Green / StatusDot / Orange / Urgent，不要再散落 RGB 字面量。
+static UIColor *FHMSuccess(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0x4ADE80 : 0x1A7F4B, 1.0);
+}
+
+/// 服务器在线点：Win 用 StatusDot（苹果系统绿），比正文绿更亮一档。
+static UIColor *FHMStatusDot(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0x32D74B : 0x34C759, 1.0);
+}
+
+static UIColor *FHMWarning(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0xF0B35E : 0x9A5A12, 1.0);
+}
+
+static UIColor *FHMUrgent(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0xFF6B6B : 0xD93B3B, 1.0);
+}
+
 /// 公告条底色与次级文字：深色取 Win 启动器的 #192235，浅色给一块淡靛蓝。
 static UIColor *FHMAnnouncementSurface(void) {
     return NCLRDarkMode ? FHMColorRGB(0x192235, 1.0) : FHMColorRGB(0xF4F7FD, 1.0);
@@ -337,24 +355,6 @@ static UIColor *NCLRSidebarSelectedForeground(void) {
 
 static UIColor *NCLRSidebarUnselectedForeground(void) {
     return FHMColorRGB(NCLRDarkMode ? 0xA8B0BD : 0x4B5563, 1.0);
-}
-
-// 语义色：对应 Win Themes 的 Green / StatusDot / Orange / Urgent，不要再散落 RGB 字面量。
-static UIColor *FHMSuccess(void) {
-    return FHMColorRGB(NCLRDarkMode ? 0x4ADE80 : 0x1A7F4B, 1.0);
-}
-
-/// 服务器在线点：Win 用 StatusDot（苹果系统绿），比正文绿更亮一档。
-static UIColor *FHMStatusDot(void) {
-    return FHMColorRGB(NCLRDarkMode ? 0x32D74B : 0x34C759, 1.0);
-}
-
-static UIColor *FHMWarning(void) {
-    return FHMColorRGB(NCLRDarkMode ? 0xF0B35E : 0x9A5A12, 1.0);
-}
-
-static UIColor *FHMUrgent(void) {
-    return FHMColorRGB(NCLRDarkMode ? 0xFF6B6B : 0xD93B3B, 1.0);
 }
 
 /// 公告元信息，与 Win 的 FormatMeta 一致：发布于 2026-12-01 00:42；解析不出来退回通用文案。
