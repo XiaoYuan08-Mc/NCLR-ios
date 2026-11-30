@@ -27,12 +27,30 @@ xcrun lipo "$EXECUTABLE" -verify_arch "$ARCH"
 xcrun otool -l "$EXECUTABLE" > "$UPLOAD/load-commands.txt"
 xcrun otool -L "$EXECUTABLE" > "$UPLOAD/libraries.txt"
 xcrun nm -m -U "$EXECUTABLE" > "$UPLOAD/symbols.txt"
+# 选择器名不进符号表，只存在 __objc_methname 里，nm 看不到，得扫字符串。
+xcrun strings -a "$EXECUTABLE" > "$UPLOAD/strings.txt"
+
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+
+require_string() {
+    grep -Fq "$1" "$UPLOAD/strings.txt" || fail "executable is missing the string: $1"
+}
+
+require_symbol() {
+    grep -Fq "$1" "$UPLOAD/symbols.txt" || fail "executable is missing the symbol: $1"
+}
+
+require_library() {
+    grep -Fq "$1" "$UPLOAD/libraries.txt" || fail "executable does not link: $1"
+}
 
 # 无 JIT 承诺：iOS 不允许第三方 App 申请可执行内存，二进制不该引用任何 JIT 辅助
 # 符号。wasm 模组在 iOS 上走 wasmtime 的 pulley 解释器，不需要这些。
 if grep -Eq '_pthread_jit_write_protect_np|_MAP_JIT' "$UPLOAD/symbols.txt"; then
-    echo "executable references JIT helpers, which iOS cannot grant" >&2
-    exit 1
+    fail "executable references JIT helpers, which iOS cannot grant"
 fi
 
 python3 - "$APP/Info.plist" "$UPLOAD/load-commands.txt" "$SDK_NAME" <<'PY'
@@ -63,20 +81,22 @@ PY
 
 # Check the feature methods and Swift bridge among defined symbols, including
 # Swift classes whose private external symbols become local during linking.
-grep -Fq 'downloadConcurrencyChanged:' "$UPLOAD/symbols.txt"
-grep -Fq 'NCLRResourceDownloadConcurrency' "$UPLOAD/symbols.txt"
+require_string 'downloadConcurrencyChanged:'
+require_symbol 'NCLRResourceDownloadConcurrency'
 
 if nclr_uses_swift_sidebar "$SOURCE"; then
-    grep -Eq '[[:space:]]_OBJC_CLASS_\$_NCLRSidebarController$' "$UPLOAD/symbols.txt"
-    grep -Fq 's11NCLRSidebar' "$UPLOAD/symbols.txt"
-    grep -Fq '/SwiftUI.framework/SwiftUI' "$UPLOAD/libraries.txt"
-    grep -Fq 'path @executable_path/Frameworks ' "$UPLOAD/load-commands.txt"
+    require_symbol '_OBJC_CLASS_$_NCLRSidebarController'
+    require_symbol 's11NCLRSidebar'
+    require_library '/SwiftUI.framework/SwiftUI'
+    grep -Fq 'path @executable_path/Frameworks ' "$UPLOAD/load-commands.txt" \
+        || fail "executable has no @executable_path/Frameworks rpath"
     # 系统的 Swift 运行时用 /usr/lib/swift 绝对路径链接时，dyld 直接就能找到，不需要
     # 额外 rpath；只有二进制用 @rpath 引用运行时库，才必须补一条 rpath 或拷进包。
     if grep -Fq '@rpath/libswift' "$UPLOAD/libraries.txt"; then
-        grep -Eq 'path (@executable_path/Frameworks|/usr/lib/swift) ' "$UPLOAD/load-commands.txt"
+        grep -Eq 'path (@executable_path/Frameworks|/usr/lib/swift) ' "$UPLOAD/load-commands.txt" \
+            || fail "binary uses @rpath Swift libraries without a matching rpath"
     else
-        grep -Fq '/usr/lib/swift/libswiftCore.dylib' "$UPLOAD/libraries.txt"
+        require_library '/usr/lib/swift/libswiftCore.dylib'
     fi
 
     # The same scanner used during packaging identifies toolchain libraries
@@ -86,7 +106,8 @@ if nclr_uses_swift_sidebar "$SOURCE"; then
         > "$UPLOAD/swift-libraries.txt"
     while IFS= read -r library; do
         [ -n "$library" ] || continue
-        test -f "$APP/Frameworks/$(basename "$library")"
+        [ -f "$APP/Frameworks/$(basename "$library")" ] \
+            || fail "IPA is missing the Swift library: $library"
     done < "$UPLOAD/swift-libraries.txt"
     for library in "$APP/Frameworks/"*.dylib; do
         [ -f "$library" ] || continue
