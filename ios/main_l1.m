@@ -173,10 +173,11 @@ static BOOL NCLRPageTransitionBlurEnabled(void) {
     return saved == nil ? NO : saved.boolValue;
 }
 
-// noinline 是给打包检查用的：verify-launcher-ipa.sh 要在可执行文件里 nm 到
-// 这个符号，函数一旦被内联掉、调用点又都是常量，符号就没了。
-static NSInteger NCLRResourceDownloadConcurrency(void) __attribute__((noinline));
-static NSInteger NCLRResourceDownloadConcurrency(void) {
+// noinline + used + 外部链接是给打包检查用的：verify-launcher-ipa.sh 要在可执行文件
+// 里 nm 到这个符号。static 时 IPSCCP 会把「恒返回 64」的调用点直接换成常量、函数本身
+// 一起删掉，符号就没了（2026-11-30 CI 实测）。
+NSInteger NCLRResourceDownloadConcurrency(void) __attribute__((noinline, used));
+NSInteger NCLRResourceDownloadConcurrency(void) {
     // 强制最大并发：固定 64 路，不再读用户设置。26.3 首启要拉 5149 个资源对象
     // （约 465 MB，平均 92 KB 一个），请求几乎全是「等首字节」，并发越高往返
     // 时延摊得越薄。真扛不住时 NSURLSession 自己会排队，不需要我们提前降。
