@@ -229,6 +229,13 @@ static UIUserInterfaceStyle NCLRThemeOverrideStyle(void) {
 /// The launcher palette is authored for the dark theme. Light mode inverts
 /// near-neutral colours so backgrounds, cards, text and hairlines flip
 /// together; saturated accents keep their hue.
+static UIColor *FHMColorRGB(uint32_t rgb, CGFloat alpha) {
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                           green:((rgb >> 8) & 0xFF) / 255.0
+                            blue:(rgb & 0xFF) / 255.0
+                           alpha:alpha];
+}
+
 static UIColor *NCLRColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     if (!NCLRDarkMode) {
         if (g >= 0.65 && g - r >= 0.22 && g - b >= 0.15) {
@@ -238,11 +245,11 @@ static UIColor *NCLRColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
         CGFloat lo = MIN(r, MIN(g, b));
         if (hi - lo <= 0.10 || hi <= 0.12) {
             if (hi >= 0.86) {
-                CGFloat ink = 0.08 + 0.18 * (1.0 - hi);
-                r = ink; g = ink; b = ink;
+                // Win 版正文色 #1A1A1A
+                r = 0.102; g = 0.102; b = 0.102;
             } else if (hi >= 0.30) {
-                CGFloat ink = 0.26 + 0.55 * (1.0 - hi);
-                r = ink; g = ink; b = ink;
+                // Win 版次级文字 #4B5563
+                r = 0.294; g = 0.337; b = 0.388;
             } else {
                 r = 1.0 - r; g = 1.0 - g; b = 1.0 - b;
             }
@@ -251,56 +258,59 @@ static UIColor *NCLRColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     return [UIColor colorWithRed:r green:g blue:b alpha:a];
 }
 
+// 以下语义色与 Win 版 Themes/Light.xaml、Dark.xaml 一一对应，改色只改这里。
 static UIColor *NCLRSurface(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.090 green:0.102 blue:0.125 alpha:1]
-                        : [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:1];
+    return FHMColorRGB(NCLRDarkMode ? 0x171A20 : 0xFFFFFF, 1.0);
 }
 
 static UIColor *NCLRCanvas(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.055 green:0.063 blue:0.078 alpha:1]
-                        : [UIColor colorWithRed:0.906 green:0.910 blue:0.929 alpha:1];
+    return FHMColorRGB(NCLRDarkMode ? 0x0E1014 : 0xF7F7F8, 1.0);
 }
 
 static UIColor *NCLRSunkenSurface(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.031 green:0.039 blue:0.051 alpha:1]
-                        : [UIColor colorWithRed:0.875 green:0.886 blue:0.906 alpha:1];
+    return FHMColorRGB(NCLRDarkMode ? 0x1A1F27 : 0xF5F7FA, 1.0);
 }
 
 static UIColor *NCLRRaisedSurface(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.114 green:0.133 blue:0.165 alpha:1]
-                        : [UIColor colorWithRed:0.933 green:0.937 blue:0.953 alpha:1];
+    return FHMColorRGB(NCLRDarkMode ? 0x1B2028 : 0xFFFFFF, 1.0);
 }
 
 static UIColor *NCLRBorder(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.075 green:0.095 blue:0.115 alpha:1]
-                        : [UIColor colorWithRed:0.92 green:0.95 blue:0.95 alpha:1];
+    return FHMColorRGB(NCLRDarkMode ? 0x23272F : 0xF3F4F6, 1.0);
+}
+
+static UIColor *NCLRBorderStrong(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0x2F3540 : 0xE5E7EB, 1.0);
 }
 
 static UIColor *NCLRAccent(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.369 green:0.416 blue:0.824 alpha:1]
-                        : [UIColor colorWithRed:0.294 green:0.337 blue:0.702 alpha:1];
+    return FHMColorRGB(0x5E6AD2, 1.0);
+}
+
+static UIColor *FHMTextPrimary(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0xF2F4F7 : 0x1A1A1A, 1.0);
+}
+
+static UIColor *FHMTextTertiary(void) {
+    return FHMColorRGB(NCLRDarkMode ? 0x7F8794 : 0x6F7580, 1.0);
 }
 
 /// 公告条底色与次级文字：深色取 Win 启动器的 #192235，浅色给一块淡靛蓝。
 static UIColor *FHMAnnouncementSurface(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.098 green:0.133 blue:0.208 alpha:1]
-                        : [UIColor colorWithRed:0.925 green:0.941 blue:0.996 alpha:1];
+    return NCLRDarkMode ? FHMColorRGB(0x192235, 1.0) : FHMColorRGB(0xF4F7FD, 1.0);
 }
 
 static UIColor *FHMSecondaryText(void) {
-    return NCLRDarkMode ? [UIColor colorWithRed:0.72 green:0.75 blue:0.80 alpha:1]
-                        : [UIColor colorWithRed:0.28 green:0.31 blue:0.42 alpha:1];
+    return FHMColorRGB(NCLRDarkMode ? 0xA8B0BD : 0x4B5563, 1.0);
 }
 
 static UIColor *FHMAnnouncementAccent(NSString *level) {
     NSString *value = [level.lowercaseString copy] ?: @"";
     if ([value isEqualToString:@"urgent"]) {
-        return NCLRDarkMode ? [UIColor colorWithRed:1.0 green:0.52 blue:0.50 alpha:1]
-                            : [UIColor colorWithRed:0.72 green:0.14 blue:0.14 alpha:1];
+        return FHMColorRGB(NCLRDarkMode ? 0xFF6B6B : 0xD93B3B, 1.0);
     }
     if ([value isEqualToString:@"warning"]) {
-        return NCLRDarkMode ? [UIColor colorWithRed:1.0 green:0.70 blue:0.33 alpha:1]
-                            : [UIColor colorWithRed:0.72 green:0.42 blue:0.04 alpha:1];
+        return FHMColorRGB(NCLRDarkMode ? 0xF0B35E : 0x9A5A12, 1.0);
     }
     return NCLRAccent();
 }
@@ -308,30 +318,24 @@ static UIColor *FHMAnnouncementAccent(NSString *level) {
 static UIColor *FHMAnnouncementSurfaceForLevel(NSString *level) {
     NSString *value = [level.lowercaseString copy] ?: @"";
     if ([value isEqualToString:@"urgent"]) {
-        return NCLRDarkMode ? [UIColor colorWithRed:0.18 green:0.07 blue:0.08 alpha:1]
-                            : [UIColor colorWithRed:0.99 green:0.92 blue:0.92 alpha:1];
+        return FHMColorRGB(NCLRDarkMode ? 0x2E191B : 0xFDEDEC, 1.0);
     }
     if ([value isEqualToString:@"warning"]) {
-        return NCLRDarkMode ? [UIColor colorWithRed:0.17 green:0.11 blue:0.05 alpha:1]
-                            : [UIColor colorWithRed:0.99 green:0.95 blue:0.87 alpha:1];
+        return FHMColorRGB(NCLRDarkMode ? 0x2A2116 : 0xFDF3E6, 1.0);
     }
-    return NCLRDarkMode ? [UIColor colorWithRed:0.098 green:0.133 blue:0.208 alpha:1]
-                        : [UIColor colorWithRed:0.925 green:0.941 blue:0.996 alpha:1];
+    return FHMAnnouncementSurface();
 }
 
 static UIColor *NCLRSidebarSelectionColor(void) {
-    return NCLRDarkMode ? [UIColor colorWithWhite:1.0 alpha:0.10]
-                        : [UIColor colorWithWhite:0.55 alpha:0.22];
+    return FHMColorRGB(NCLRDarkMode ? 0x262B45 : 0xEEF0FB, 1.0);
 }
 
 static UIColor *NCLRSidebarSelectedForeground(void) {
-    return NCLRDarkMode ? [UIColor colorWithWhite:0.94 alpha:1.0]
-                        : [UIColor colorWithWhite:0.14 alpha:1.0];
+    return FHMColorRGB(NCLRDarkMode ? 0xF2F4F7 : 0x5E6AD2, 1.0);
 }
 
 static UIColor *NCLRSidebarUnselectedForeground(void) {
-    return NCLRDarkMode ? [UIColor colorWithWhite:0.68 alpha:1.0]
-                        : [UIColor colorWithWhite:0.46 alpha:1.0];
+    return FHMColorRGB(NCLRDarkMode ? 0xA8B0BD : 0x4B5563, 1.0);
 }
 
 static BOOL NCLRTokenExpired(NSString *token) {
@@ -4125,7 +4129,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.backgroundColor = NCLRSurface();
-    card.layer.cornerRadius = 18.0;
+    // Win 版卡片：10px 圆角 + 1px BorderColor
+    card.layer.cornerRadius = 10.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = NCLRBorder().CGColor;
     card.clipsToBounds = YES;
     return card;
 }
@@ -4134,7 +4141,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setTitle:title forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    button.layer.cornerRadius = 12.0;
+    button.layer.cornerRadius = 8.0;
     button.translatesAutoresizingMaskIntoConstraints = NO;
     [button.heightAnchor constraintGreaterThanOrEqualToConstant:42.0].active = YES;
     if (primary) {
@@ -4143,8 +4150,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         [button setTitleColor:[UIColor.whiteColor colorWithAlphaComponent:0.62]
                      forState:UIControlStateDisabled];
     } else {
-        [button setTitleColor:NCLRColor(0.94, 0.94, 0.94, 1.0) forState:UIControlStateNormal];
-        button.backgroundColor = NCLRRaisedSurface();
+        [button setTitleColor:FHMSecondaryText() forState:UIControlStateNormal];
+        button.backgroundColor = NCLRSurface();
+        button.layer.borderWidth = 1.0;
+        button.layer.borderColor = NCLRBorderStrong().CGColor;
     }
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
@@ -4156,10 +4165,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                      action:(SEL)action {
     UIView *header = [[UIView alloc] init];
     header.translatesAutoresizingMaskIntoConstraints = NO;
-    UILabel *titleLabel = [self label:title size:28.0 weight:UIFontWeightBold
-                                color:NCLRColor(1.0, 1.0, 1.0, 1.0)];
+    UILabel *titleLabel = [self label:title size:25.0 weight:UIFontWeightBold
+                                color:FHMTextPrimary()];
     UILabel *subtitleLabel = [self label:subtitle size:11.0 weight:UIFontWeightRegular
-                                   color:NCLRColor(0.62, 0.62, 0.62, 1.0)];
+                                   color:FHMTextTertiary()];
     [header addSubview:titleLabel];
     [header addSubview:subtitleLabel];
     [NSLayoutConstraint activateConstraints:@[
@@ -4188,9 +4197,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     UIView *row = [[UIView alloc] init];
     row.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *titleLabel = [self label:title size:14.0 weight:UIFontWeightSemibold
-                                color:NCLRColor(0.96, 0.96, 0.96, 1.0)];
+                                color:FHMTextPrimary()];
     UILabel *detailLabel = [self label:detail size:11.0 weight:UIFontWeightRegular
-                                 color:NCLRColor(0.62, 0.62, 0.62, 1.0)];
+                                 color:FHMTextTertiary()];
     [row addSubview:titleLabel];
     [row addSubview:detailLabel];
     [NSLayoutConstraint activateConstraints:@[
@@ -4400,7 +4409,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.backgroundColor = NCLRSurface();
-    card.layer.cornerRadius = 20.0;
+    card.layer.cornerRadius = 18.0;
     card.clipsToBounds = YES;
     [self.view addSubview:card];
 
@@ -4588,6 +4597,240 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     }
     [host presentViewController:alert animated:YES completion:nil];
     return YES;
+}
+@end
+
+#pragma mark - 公告弹窗
+
+/// 公告指纹：标题 + 级别 + 正文 + 链接 + updatedAt。
+/// 与 Win 版 Services/AnnouncementGate.cs 的 BuildKey 同一口径：
+/// 服务端每次保存都会刷新 updatedAt，同一份内容只弹一次。
+static NSString *FHMAnnouncementFingerprint(NSDictionary *info) {
+    if (![info isKindOfClass:NSDictionary.class]) return @"";
+    NSString *raw = [NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%@\n%@",
+        FHMTrimmed(FHMString(info[@"title"]) ?: @""),
+        [FHMTrimmed(FHMString(info[@"level"]) ?: @"") lowercaseString],
+        FHMString(info[@"body"]) ?: @"",
+        FHMTrimmed(FHMString(info[@"linkText"]) ?: @""),
+        FHMTrimmed(FHMString(info[@"linkUrl"]) ?: @""),
+        FHMTrimmed(FHMString(info[@"updatedAt"]) ?: @"")];
+    NSData *data = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+static NSString *const kFHMAnnouncementConfirmedKey = @"cn.mcfhm.launcher.announcement.confirmed";
+
+@interface FHMAnnouncementController : UIViewController
+@property (nonatomic, copy) NSDictionary *info;
+@property (nonatomic, copy) NSString *fingerprint;
+- (instancetype)initWithInfo:(NSDictionary *)info key:(NSString *)key;
+@end
+
+@implementation FHMAnnouncementController
+
+- (instancetype)initWithInfo:(NSDictionary *)info key:(NSString *)key {
+    self = [super initWithNibName:nil bundle:nil];
+    if (self) {
+        _info = [info copy];
+        _fingerprint = [key copy];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
+
+    NSDictionary *info = self.info;
+    NSString *title = FHMTrimmed(FHMString(info[@"title"]) ?: @"");
+    if (title.length == 0) title = @"公告";
+    NSString *level = FHMTrimmed(FHMString(info[@"level"]) ?: @"");
+    NSString *body = FHMString(info[@"body"]) ?: @"";
+    NSString *linkURL = FHMTrimmed(FHMString(info[@"linkUrl"]) ?: @"");
+    NSString *linkText = FHMTrimmed(FHMString(info[@"linkText"]) ?: @"");
+    NSString *updatedAt = FHMTrimmed(FHMString(info[@"updatedAt"]) ?: @"");
+    UIColor *accent = FHMAnnouncementAccent(level);
+
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = NCLRSurface();
+    card.layer.cornerRadius = 18.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = NCLRBorder().CGColor;
+    card.layoutMargins = UIEdgeInsetsMake(20.0, 22.0, 18.0, 22.0);
+    card.clipsToBounds = YES;
+    [self.view addSubview:card];
+    NSLayoutConstraint *cardWidth = [card.widthAnchor constraintEqualToConstant:360.0];
+    cardWidth.priority = UILayoutPriorityDefaultHigh;
+    cardWidth.active = YES;
+
+    // 级别徽章：与 Win AnnouncementWindow 的 LevelBadge 一致（8px 圆角、淡底深字）。
+    NSString *badgeText = @"公告";
+    if ([level.lowercaseString isEqualToString:@"urgent"]) badgeText = @"紧急";
+    else if ([level.lowercaseString isEqualToString:@"warning"]) badgeText = @"重要";
+    UIView *badge = [[UIView alloc] init];
+    badge.translatesAutoresizingMaskIntoConstraints = NO;
+    badge.backgroundColor = FHMAnnouncementSurfaceForLevel(level);
+    badge.layer.cornerRadius = 8.0;
+    UILabel *badgeLabel = [[UILabel alloc] init];
+    badgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    badgeLabel.text = badgeText;
+    badgeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    badgeLabel.textColor = accent;
+    [badge addSubview:badgeLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [badgeLabel.leadingAnchor constraintEqualToAnchor:badge.leadingAnchor constant:9.0],
+        [badgeLabel.trailingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:-9.0],
+        [badgeLabel.topAnchor constraintEqualToAnchor:badge.topAnchor constant:4.0],
+        [badgeLabel.bottomAnchor constraintEqualToAnchor:badge.bottomAnchor constant:-4.0],
+    ]];
+    [card addSubview:badge];
+
+    UILabel *timeLabel = [[UILabel alloc] init];
+    timeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    timeLabel.text = updatedAt;
+    timeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
+    timeLabel.textColor = FHMTextTertiary();
+    timeLabel.textAlignment = NSTextAlignmentRight;
+    [card addSubview:timeLabel];
+
+    UILabel *titleLabel = [[UILabel alloc] init];
+    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    titleLabel.text = title;
+    titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    titleLabel.textColor = FHMTextPrimary();
+    titleLabel.numberOfLines = 0;
+    [card addSubview:titleLabel];
+
+    // 正文可滚动：公告可能是长文，卡片高度封顶在屏幕的 62%。
+    UITextView *bodyView = [[UITextView alloc] init];
+    bodyView.translatesAutoresizingMaskIntoConstraints = NO;
+    bodyView.backgroundColor = NCLRSunkenSurface();
+    bodyView.layer.cornerRadius = 12.0;
+    bodyView.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);
+    bodyView.editable = NO;
+    bodyView.selectable = YES;
+    bodyView.scrollEnabled = YES;
+    bodyView.showsVerticalScrollIndicator = YES;
+    bodyView.font = [UIFont systemFontOfSize:13.0];
+    bodyView.textColor = FHMSecondaryText();
+    bodyView.text = body;
+    [card addSubview:bodyView];
+
+    UIButton *linkButton = nil;
+    if (linkURL.length > 0) {
+        linkButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        linkButton.translatesAutoresizingMaskIntoConstraints = NO;
+        [linkButton setTitle:(linkText.length > 0 ? linkText : @"查看详情") forState:UIControlStateNormal];
+        linkButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+        [linkButton setTitleColor:accent forState:UIControlStateNormal];
+        linkButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        [linkButton addTarget:self action:@selector(openLink) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:linkButton];
+    }
+
+    UIButton *confirm = [UIButton buttonWithType:UIButtonTypeSystem];
+    confirm.translatesAutoresizingMaskIntoConstraints = NO;
+    [confirm setTitle:@"我知道了" forState:UIControlStateNormal];
+    confirm.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    [confirm setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    confirm.backgroundColor = NCLRAccent();
+    confirm.layer.cornerRadius = 8.0;
+    [confirm addTarget:self action:@selector(confirmTapped) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:confirm];
+
+    UILayoutGuide *margins = card.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.leadingAnchor constant:24.0],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-24.0],
+        [card.widthAnchor constraintLessThanOrEqualToConstant:400.0],
+        [card.topAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:24.0],
+        [card.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-24.0],
+
+        [badge.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [badge.topAnchor constraintEqualToAnchor:margins.topAnchor],
+        [timeLabel.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [timeLabel.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
+        [timeLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:badge.trailingAnchor constant:8.0],
+
+        [titleLabel.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [titleLabel.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [titleLabel.topAnchor constraintEqualToAnchor:badge.bottomAnchor constant:12.0],
+
+        [bodyView.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [bodyView.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [bodyView.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:12.0],
+        [bodyView.heightAnchor constraintGreaterThanOrEqualToConstant:72.0],
+        [bodyView.heightAnchor constraintLessThanOrEqualToAnchor:self.view.heightAnchor multiplier:0.46],
+
+        [confirm.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [confirm.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [confirm.heightAnchor constraintEqualToConstant:42.0],
+        [confirm.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
+    ]];
+    if (linkButton != nil) {
+        [NSLayoutConstraint activateConstraints:@[
+            [linkButton.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+            [linkButton.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+            [linkButton.topAnchor constraintEqualToAnchor:bodyView.bottomAnchor constant:8.0],
+        ]];
+        [confirm.topAnchor constraintEqualToAnchor:linkButton.bottomAnchor constant:12.0].active = YES;
+    } else {
+        [confirm.topAnchor constraintEqualToAnchor:bodyView.bottomAnchor constant:16.0].active = YES;
+    }
+}
+
+- (void)openLink {
+    NSString *linkURL = FHMTrimmed(FHMString(self.info[@"linkUrl"]) ?: @"");
+    NSURL *url = [NSURL URLWithString:linkURL];
+    if (url != nil && ([url.scheme.lowercaseString isEqualToString:@"http"] ||
+                       [url.scheme.lowercaseString isEqualToString:@"https"])) {
+        [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+    }
+}
+
+- (void)confirmTapped {
+    if (self.fingerprint.length > 0) {
+        [NSUserDefaults.standardUserDefaults setObject:self.fingerprint
+                                                forKey:kFHMAnnouncementConfirmedKey];
+    }
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
+
+/// 公告闸门：同一份公告确认后不再弹；协议没同意时先不弹，等协议收起后那一轮再判。
+@interface FHMAnnouncementGate : NSObject
++ (void)presentIfNeededFrom:(UIViewController *)presenter info:(NSDictionary *)info;
+@end
+
+@implementation FHMAnnouncementGate
++ (void)presentIfNeededFrom:(UIViewController *)presenter info:(NSDictionary *)info {
+    if (presenter == nil || ![info isKindOfClass:NSDictionary.class]) return;
+    if (presenter.viewIfLoaded.window == nil) return;
+    if (![NCLRAgreementController hasAcceptedAgreement]) return;
+    NSString *key = FHMAnnouncementFingerprint(info);
+    if (key.length == 0) return;
+    NSString *confirmed = [NSUserDefaults.standardUserDefaults stringForKey:kFHMAnnouncementConfirmedKey];
+    if ([confirmed isEqualToString:key]) return;
+
+    UIViewController *host = presenter;
+    while (host.presentedViewController != nil) {
+        if ([host.presentedViewController isKindOfClass:FHMAnnouncementController.class]) return;
+        if ([host.presentedViewController isKindOfClass:UIAlertController.class]) return;
+        host = host.presentedViewController;
+    }
+    FHMAnnouncementController *controller =
+        [[FHMAnnouncementController alloc] initWithInfo:info key:key];
+    controller.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    controller.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [host presentViewController:controller animated:YES completion:nil];
 }
 @end
 
@@ -5297,6 +5540,8 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     } else {
         self.announcementLinkButton.hidden = YES;
     }
+    // 与 Win 1.3.13 一致：公告条保留，同时按指纹弹一次窗，确认后不再打扰。
+    [FHMAnnouncementGate presentIfNeededFrom:self info:info];
 }
 
 - (void)setStatValue:(UILabel *)label text:(NSString *)text size:(CGFloat)size color:(UIColor *)color {
@@ -5529,6 +5774,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     // 协议没同意时先不弹，等协议收起、首页再次 viewDidAppear 时再看。
     if ([NCLRAgreementController hasAcceptedAgreement]) {
         [NCLRUpdateGate presentIfNeededFrom:self];
+        [self applyAnnouncement];
     }
 }
 
@@ -6514,12 +6760,14 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
     mask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
-    card.backgroundColor = NCLRColor(0.10, 0.10, 0.11, 0.98);
+    card.backgroundColor = NCLRSurface();
     card.layer.cornerRadius = 16.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = NCLRBorder().CGColor;
     UILabel *title = [self label:@"登录 Microsoft 账号" size:16
-                           weight:UIFontWeightSemibold color:UIColor.whiteColor];
+                           weight:UIFontWeightSemibold color:FHMTextPrimary()];
     UILabel *status = [self label:@"正在打开 Microsoft 登录页…" size:12
-                            weight:UIFontWeightMedium color:NCLRColor(0.70, 0.70, 0.72, 1)];
+                            weight:UIFontWeightMedium color:FHMTextTertiary()];
     status.tag = 0x535441;
     UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     bar.tag = 0x505247;
@@ -6627,7 +6875,7 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = NCLRColor(0.04, 0.04, 0.04, 1.0);
+    self.view.backgroundColor = NCLRCanvas();
     self.navigationItem.title = self.title.length > 0 ? self.title : @"选择按键";
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"关闭"

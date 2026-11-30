@@ -30,7 +30,7 @@ workflows:
             MAIN_SOURCE="$PWD/ios/main_l1.m" \
             INFO_PLIST="$PWD/ios/Info-launcher.plist" \
             BUNDLE_ID=cn.mcfhm.launcher \
-            IPA_NAME=NCLR-L10.31-unsigned.ipa \
+            IPA_NAME=NCLR-1.4.0-unsigned.ipa \
             ICON_DIR="$PWD/ios/icons" \
             RESOURCE_DIR="" SHIP_BUNDLE="" \
             WASM_STD_DIR="$PWD/ios/wasm-std" \
@@ -41,6 +41,6 @@ workflows:
         script: |
           cd "$CM_BUILD_DIR"
           bash scripts/verify-launcher-ipa.sh \
-            "$PWD/dist-nclr/NCLR-L10.31-unsigned.ipa" "$PWD/ios/main_l1.m"
+            "$PWD/dist-nclr/NCLR-1.4.0-unsigned.ipa" "$PWD/ios/main_l1.m"
     artifacts:
       - dist-nclr/*.ipa

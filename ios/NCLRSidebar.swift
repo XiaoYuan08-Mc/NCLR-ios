@@ -221,18 +221,18 @@ private struct NCLRSidebarView: View {
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: item.symbol)
-                    .font(.system(size: 22, weight: .semibold))
-                    .frame(width: 26)
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 24)
                 Text(item.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(selected ? palette.selectedForeground : palette.foreground)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
             .contentShape(Rectangle())
         }
         .anchorPreference(key: NCLRSidebarRowBounds.self, value: .bounds) { [page: $0] }
@@ -277,7 +277,7 @@ private struct NCLRSidebarView: View {
                 // 账号页在 NCLRRootController 的 controllerForPage: 里是第 3 页，
                 // 头像按钮也传 3；这里以前写的是 6，账号按钮永远不高亮。
                 if state.selectedPage == Self.accountPage {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(palette.selection)
                 }
             }
@@ -313,7 +313,7 @@ private final class NCLRSidebarSelectionView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         highlight.name = "nclr.sidebar.selection"
-        highlight.cornerRadius = 11
+        highlight.cornerRadius = 8
         highlight.cornerCurve = .continuous
         layer.addSublayer(highlight)
     }

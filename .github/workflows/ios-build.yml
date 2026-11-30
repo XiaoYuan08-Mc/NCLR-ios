@@ -13,7 +13,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 120
     env:
-      IPA_NAME: NCLR-L10.31-unsigned.ipa
+      IPA_NAME: NCLR-1.4.0-unsigned.ipa
     steps:
       - uses: actions/checkout@v4
       - name: Verify Xcode 27
