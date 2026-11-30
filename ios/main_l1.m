@@ -5215,7 +5215,10 @@ static UIButton *NCLRAgreementButton(NSString *title, UIColor *background, UICol
         if (strongSelf == nil) return;
         [strongSelf applyConfig];
         // 配置（含 ios 频道）刚拿到，这时候判一次闸门最准。
-        if (configOK) [NCLRUpdateGate presentIfNeededFrom:strongSelf];
+        // 协议还没同意就先让协议，收起后 viewDidAppear 会再判。
+        if (configOK && [NCLRAgreementController hasAcceptedAgreement]) {
+            [NCLRUpdateGate presentIfNeededFrom:strongSelf];
+        }
         [api refreshStatus:^(BOOL statusOK) {
             [weakSelf applyStatus];
         }];
