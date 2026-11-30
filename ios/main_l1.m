@@ -2214,8 +2214,8 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
     // 从 Files 里选 App 自己 horizon-mods 里的文件时，源和目标是同一个路径：
     // 先删目标再复制等于把源删了，复制必然失败，模组还会凭空消失。这种情况
     // 就当已经导入过，直接刷新并启用。
-    NSString *sourcePath = url.standardizedFileURL.path;
-    NSString *destinationPath = [NSURL fileURLWithPath:destination].standardizedFileURL.path;
+    NSString *sourcePath = url.path.stringByStandardizingPath;
+    NSString *destinationPath = destination.stringByStandardizingPath;
     if (sourcePath != nil && [sourcePath isEqualToString:destinationPath]) {
         if (scoped) {
             [url stopAccessingSecurityScopedResource];
