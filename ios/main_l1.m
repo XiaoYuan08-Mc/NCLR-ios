@@ -3356,6 +3356,8 @@ static NSInteger FHMTCPProbe(NSString *host, uint16_t port, int family) {
 @property (nonatomic, assign) BOOL iosChannelEnabled;
 @property (nonatomic, copy) NSString *iosLatestVersion;
 @property (nonatomic, copy) NSString *iosMinVersion;
+/// 顶层 minLauncherVersion：ios 频道缺失或未写 minVersion 时的兜底闸门。
+@property (nonatomic, copy) NSString *globalMinVersion;
 @property (nonatomic, copy) NSString *iosDownloadURLString;
 @property (nonatomic, copy) NSString *iosReleaseNotes;
 @property (nonatomic, copy) NSString *iosMinOs;
@@ -3825,6 +3827,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 /// downloadUrl / releaseNotes / bundleId / minOs。字段缺失时按「没有闸门」处理，
 /// 配置接口挂了也不能把玩家关在门外。
 - (void)parseIOSChannel {
+    self.globalMinVersion = FHMTrimmed(FHMString(self.configDictionary[@"minLauncherVersion"]) ?: @"");
     id channel = self.configDictionary[@"ios"];
     if (![channel isKindOfClass:NSDictionary.class]) {
         self.iosChannelEnabled = NO;
@@ -3856,12 +3859,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 
 /// 低于 minVersion，或服务端要求强更且低于 latestVersion，都必须先更新。
 - (BOOL)iosUpdateRequired {
-    if (!self.iosChannelEnabled) return NO;
     NSString *current = [self launcherVersionString];
-    if (self.iosMinVersion.length > 0 &&
-        FHMVersionCompare(current, self.iosMinVersion) == NSOrderedAscending) {
+    // ios 频道没开或没写 minVersion 时，跟 Windows/macOS 一样服从顶层 minLauncherVersion。
+    NSString *required = self.iosMinVersion.length > 0 ? self.iosMinVersion : self.globalMinVersion;
+    if (required.length > 0 &&
+        FHMVersionCompare(current, required) == NSOrderedAscending) {
         return YES;
     }
+    if (!self.iosChannelEnabled) return NO;
     return self.iosForceUpdate && self.iosLatestVersion.length > 0 &&
         FHMVersionCompare(current, self.iosLatestVersion) == NSOrderedAscending;
 }
@@ -10199,6 +10204,12 @@ static void NCLRTextInputEndHook(void) {
     // delegate hears about the files it finished while the app was away.
     (void)[NCLRBackgroundDownloads shared];
     NCLRInstallCrashHandlers();
+    // 游戏资源、Java 运行时和存档都在 Documents 下；不排除会被 iCloud 整包备份。
+    NSURL *documents = [NSURL fileURLWithPath:NCLRDocuments() isDirectory:YES];
+    [[NSFileManager defaultManager] setResourceValue:@YES
+                                              forKey:NSURLIsExcludedFromBackupKey
+                                           forItemAtURL:documents
+                                                 error:nil];
     NCLRLog(@"launch iOS %@ model %@", UIDevice.currentDevice.systemVersion,
             UIDevice.currentDevice.model);
     horizon_ios_set_text_input_hooks(NCLRTextInputBeginHook, NCLRTextInputEndHook);
