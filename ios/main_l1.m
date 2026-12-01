@@ -10206,10 +10206,7 @@ static void NCLRTextInputEndHook(void) {
     NCLRInstallCrashHandlers();
     // 游戏资源、Java 运行时和存档都在 Documents 下；不排除会被 iCloud 整包备份。
     NSURL *documents = [NSURL fileURLWithPath:NCLRDocuments() isDirectory:YES];
-    [[NSFileManager defaultManager] setResourceValue:@YES
-                                              forKey:NSURLIsExcludedFromBackupKey
-                                           forItemAtURL:documents
-                                                 error:nil];
+    [documents setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     NCLRLog(@"launch iOS %@ model %@", UIDevice.currentDevice.systemVersion,
             UIDevice.currentDevice.model);
     horizon_ios_set_text_input_hooks(NCLRTextInputBeginHook, NCLRTextInputEndHook);
